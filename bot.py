@@ -51,6 +51,7 @@ engine14 = _opt("engine14")      # /engine14 (own file: fast independent copy of
 engine15 = _opt("engine15")      # /engine15 (own file: copy of engine14, minutes = every minute whose B2B equals N)
 bugotc = _opt("bugotc")          # /bugotcchecker (own file: forwarded day list -> payout % + result, Quantex style)
 mtgshift = _opt("mtgshift")      # /mtgshift (own file: forwarded day list, first candle skipped -> result from the next candle)
+csreport = _opt("csreport")      # /csreport (own file: candle-size value report - what the next candle does after a value, PDF/CSV)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bugbot")
@@ -154,16 +155,16 @@ LEGEND = ("✅ = টেস্ট পিরিয়ডেও টিকেছে 
 
 
 def _head_cmds_all():
-    return ("/others — অন্যান্য কমান্ড বাটন আকারে (লাইভ, স্ট্যাটাস, ডেটা, চেক, ইঞ্জিন ৩, ৪, ৯, ১০, ১১, ১২, ১৩)\n/engine6 — ইঞ্জিন ৬ (ইঞ্জিন ৩-এর মতো, কিন্তু গ্রিন/রেড আলাদা চার্ট, একদিনের কম B2B লস আগে)\n/engine8 — ইঞ্জিন ৮ (ইঞ্জিন ৬-এর হিসাব, শুধু টেক্সট: গ্রিন/রেডের সর্বনিম্ন B2B লসের মিনিটগুলো)\n/engine14 — ইঞ্জিন ১৪ (ইঞ্জিন ১২-এর দ্রুত স্বাধীন কপি: একই ফলাফল, কম সময়ে)\n/engine15 — ইঞ্জিন ১৫ (ইঞ্জিন ১৪-এর স্বাধীন কপি, তবে মিনিট বাছাই: যে মিনিটের B2B লস ঠিক N সবগুলো)\n/bugotcchecker — বাগ OTC চেকার (ইঞ্জিনের দিনের লিস্ট ফরওয়ার্ড করলে প্রতিটা সিগন্যালের পেআউট % ও রেজাল্ট, কম পেআউটে শুধু পার্সেন্ট)\n/mtgshift — MTG শিফট (লিস্ট ফরওয়ার্ড করলে প্রথম ক্যান্ডেল বাদ, পরের ক্যান্ডেল থেকে ঢুকলে নন-MTG/MTG1 রেজাল্ট)\n/db — ডাটাবেজ সাইজ + কত দিনের ডেটা জমা (রিয়েল ও OTC)\n/otctest — OTC তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/realtest — রিয়েল তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/stop — চলতে থাকা সব স্ক্যান/ইঞ্জিন থামিয়ে দেয়\n/id — আমার Telegram ID")
+    return ("/others — অন্যান্য কমান্ড বাটন আকারে (লাইভ, স্ট্যাটাস, ডেটা, চেক, ইঞ্জিন ৩, ৪, ৯, ১০, ১১, ১২, ১৩)\n/engine6 — ইঞ্জিন ৬ (ইঞ্জিন ৩-এর মতো, কিন্তু গ্রিন/রেড আলাদা চার্ট, একদিনের কম B2B লস আগে)\n/engine8 — ইঞ্জিন ৮ (ইঞ্জিন ৬-এর হিসাব, শুধু টেক্সট: গ্রিন/রেডের সর্বনিম্ন B2B লসের মিনিটগুলো)\n/engine14 — ইঞ্জিন ১৪ (ইঞ্জিন ১২-এর দ্রুত স্বাধীন কপি: একই ফলাফল, কম সময়ে)\n/engine15 — ইঞ্জিন ১৫ (ইঞ্জিন ১৪-এর স্বাধীন কপি, তবে মিনিট বাছাই: যে মিনিটের B2B লস ঠিক N সবগুলো)\n/bugotcchecker — বাগ OTC চেকার (ইঞ্জিনের দিনের লিস্ট ফরওয়ার্ড করলে প্রতিটা সিগন্যালের পেআউট % ও রেজাল্ট, কম পেআউটে শুধু পার্সেন্ট)\n/mtgshift — MTG শিফট (লিস্ট ফরওয়ার্ড করলে প্রথম ক্যান্ডেল বাদ, পরের ক্যান্ডেল থেকে ঢুকলে নন-MTG/MTG1 রেজাল্ট)\n/csreport — ক্যান্ডেল সাইজ রিপোর্ট (কোন মানের পর পরের ক্যান্ডেল রিভার্স/কন্টিনিউ, নন-MTG/MTG উইন রেট, PDF/CSV)\n/db — ডাটাবেজ সাইজ + কত দিনের ডেটা জমা (রিয়েল ও OTC)\n/otctest — OTC তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/realtest — রিয়েল তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/stop — চলতে থাকা সব স্ক্যান/ইঞ্জিন থামিয়ে দেয়\n/id — আমার Telegram ID")
 
 
 def head_cmds():
     """Command list for /start, without the lines of engines whose file is not there."""
     mods = {"engine3": engine3, "engine4": engine4, "engine6": engine6, "engine8": engine8, "engine9": engine9,
-            "engine10": radar, "engine11": radar11, "engine12": engine12, "engine13": engine13, "engine14": engine14, "engine15": engine15, "bugotcchecker": bugotc, "mtgshift": mtgshift, "otctest": otctest, "realtest": otctest}
+            "engine10": radar, "engine11": radar11, "engine12": engine12, "engine13": engine13, "engine14": engine14, "engine15": engine15, "bugotcchecker": bugotc, "mtgshift": mtgshift, "csreport": csreport, "otctest": otctest, "realtest": otctest}
     keep = []
     for line in _head_cmds_all().split("\n"):
-        m = re.match(r"/(engine\d+|otctest|realtest|bugotcchecker|mtgshift)\b", line)
+        m = re.match(r"/(engine\d+|otctest|realtest|bugotcchecker|mtgshift|csreport)\b", line)
         if m and mods.get(m.group(1)) is None:
             continue
         keep.append(line)
@@ -2464,7 +2465,7 @@ async def on_e4_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------- /stop  (stops every running scan / engine job)
 STOP_NAMES = {"scan_job": "/scan", "e2_job": "ইঞ্জিন ২", "e3_job": "ইঞ্জিন ৩", "e4_job": "ইঞ্জিন ৪", "e6_job": "ইঞ্জিন ৬", "e8_job": "ইঞ্জিন ৮",
               "e9_job": "ইঞ্জিন ৯", "e10_job": "ইঞ্জিন ১০", "e11_job": "ইঞ্জিন ১১", "engine12_job": "ইঞ্জিন ১২", "engine13_job": "ইঞ্জিন ১৩",
-              "engine14_job": "ইঞ্জিন ১৪", "engine15_job": "ইঞ্জিন ১৫", "auto_scan_task": "অটো স্ক্যান (নিজে থেকে চলা)",
+              "engine14_job": "ইঞ্জিন ১৪", "engine15_job": "ইঞ্জিন ১৫", "csreport_job": "ক্যান্ডেল সাইজ রিপোর্ট", "auto_scan_task": "অটো স্ক্যান (নিজে থেকে চলা)",
               "radar_refresh_task": "ইঞ্জিন ১০ রেডার তালিকার অটো রিফ্রেশ", "radar11_refresh_task": "ইঞ্জিন ১১ রেডার তালিকার অটো রিফ্রেশ"}
 
 
@@ -2496,7 +2497,7 @@ async def cmd_stop(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return await deny(update)
     msg = update.effective_message
     stopped = _stop_all(ctx.application.bot_data, SCAN_LOCK, asyncio.current_task())
-    for m in (engine12, engine13, engine14, engine15, bugotc, mtgshift):      # also forget any pending ✏️ prompt
+    for m in (engine12, engine13, engine14, engine15, bugotc, mtgshift, csreport):      # also forget any pending ✏️ prompt
         cw = getattr(m, "_clear_wait", None) if m is not None else None
         if cw:
             try:
@@ -2555,7 +2556,7 @@ async def on_others_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     fn = {n: f for n, _lb, f in _others_items()}.get(q.data.split(":", 1)[1])
     if fn is None:
         return
-    for m in (engine12, engine13, engine14, engine15, bugotc, mtgshift):      # same as typing a command: forget a pending ✏️ prompt
+    for m in (engine12, engine13, engine14, engine15, bugotc, mtgshift, csreport):      # same as typing a command: forget a pending ✏️ prompt
         cw = getattr(m, "_clear_wait", None) if m is not None else None
         if cw:
             await cw(update, ctx)
@@ -2609,6 +2610,8 @@ async def post_init(app):
         cmds.append(bugotc.COMMAND)
     if mtgshift is not None:
         cmds.append(mtgshift.COMMAND)
+    if csreport is not None:
+        cmds.append(csreport.COMMAND)
     try:
         await app.bot.set_my_commands(cmds)
     except Exception:  # noqa
@@ -2728,6 +2731,8 @@ def main():
         bugotc.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)        # /bugotcchecker (own command, own handlers)
     if mtgshift is not None:
         mtgshift.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)      # /mtgshift (own command, own handlers)
+    if csreport is not None:
+        csreport.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)      # /csreport (own command, own handlers)
     app.run_polling(drop_pending_updates=True)
 
 
