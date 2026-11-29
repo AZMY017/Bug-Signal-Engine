@@ -703,8 +703,8 @@ def register(app, send, allowed, deny, lock, bot_getter):
     app.add_handler(CommandHandler("csreport", cmd_csreport))
     app.add_handler(CallbackQueryHandler(on_cb, pattern=r"^cs:"))
     app.add_handler(CommandHandler(["engine3", "engine4", "engine6", "engine8", "engine9", "engine10", "engine11", "engine12", "engine13", "engine14", "engine15",
-                                    "otctest", "realtest", "bugotcchecker", "mtgshift"], _clear_wait), group=-14)
-    app.add_handler(CallbackQueryHandler(_clear_wait, pattern=r"^(e3|e4|e6|e8|e9|e10|e11|e12|e13|e14|e15|ot|rt|bo|ms):"), group=-14)
+                                    "otctest", "realtest", "bugotcchecker", "mtgshift", "roundbreak"], _clear_wait), group=-14)
+    app.add_handler(CallbackQueryHandler(_clear_wait, pattern=r"^(e3|e4|e6|e8|e9|e10|e11|e12|e13|e14|e15|ot|rt|bo|ms|rb):"), group=-14)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text), group=-15)
 
 
