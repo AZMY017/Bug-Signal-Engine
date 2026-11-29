@@ -1,23 +1,25 @@
 """Candle Size Report — /csreport (own file; every engine, /bugotcchecker, /mtgshift, /otctest stay untouched, nothing is imported from them).
 
 What it answers (the same "value" the MT4 CandleSize indicator prints under every candle):
-  value = round(candle body / unit)  — the unit is picked per pair exactly like the indicator's AutoUnit
-          (round 1/2/5 x 10^k so that the average candle ~ 50, taken from the latest 1000 candles of that time frame).
-For every (colour, value) — e.g. "GREEN 10", "RED 10" — and for every "2 back-to-back candles of the SAME colour and SAME value"
-(the new MT4 B2B reversal indicator) the report shows what the NEXT candle did:
-  * Reverse / Continue / Doji share of the very next candle,
-  * a REVERSE trade (trade against the colour) and a CONTINUE trade (trade with the colour):
-        win ratio per mode (Non-MTG, MTG1, MTG2 — only the modes you tick) and the longest back-to-back loss run (+ when it first happened).
-Win rules = engine3 rules: Non-MTG = the entry candle (the candle right after the signal) goes your way; MTG k = the entry or one of the
-next k candles goes your way (every earlier one wrong); all wrong = loss; a doji, or a missing candle, is skipped (not a win, not a loss).
-Time = BDT (UTC+6). Real market entries 12:00-23:59, OTC entries 00:00-23:59 (same rule as the other engines).
-Settings (buttons): Real / OTC, time frame 1/3/5, period, MTG (multi-select), output PDF / CSV / both, minimum samples, pairs (several pairs = several PDFs).
+  value = round(candle body / unit)
+For every colour + value (e.g. GREEN 16, RED 16, RED 56) it counts what the NEXT candle did: how many times it REVERSED, how many times it
+CONTINUED, how many times it was a doji. GREEN and RED are side by side in one table, value by value (counts and %).
+Optional (buttons): MTG1 / MTG2 columns (win ratio of a reverse trade / a continue trade with that many martingale steps) and the table for
+"2 back-to-back candles of the SAME colour and SAME value".
+UNIT (this decides the values): per pair either MANUAL (the unit the MT4 dashboard shows, e.g. NZDCHF 0.000005) or AUTO (same rule as the
+indicator's AutoUnit: round 1/2/5 x 10^k so the average candle ~ 50, from the latest 1000 candles of that time frame).
+  manual units: built-in NZDCHF_otc = 0.000005 (from the MT4 screenshot) + Render variable CS_UNITS, e.g.  CS_UNITS=NZDCHF-OTC=0.000005,BRLUSD-OTC=0.00001
+  the "📏 ইউনিট দেখো" button lists the unit of every pair (auto / manual / smallest price step) so it can be compared with the MT4 dashboards.
+Win rules (MTG columns) = engine3 rules: Non-MTG = the entry candle (right after the signal) goes your way; MTG k = the entry or one of the next k candles
+goes your way; all wrong = loss; a doji, or a missing candle, is skipped. Time = BDT (UTC+6). Real market entries 12:00-23:59, OTC entries 00:00-23:59.
 """
 import asyncio
 import csv
 import datetime as dt
+import html
 import io
 import logging
+import os
 import re
 import time
 
@@ -47,9 +49,29 @@ MODE_LB = {0: "নন-MTG", 1: "MTG1", 2: "MTG2"}
 MODE_EN = {0: "Non-MTG", 1: "MTG1", 2: "MTG2"}
 OUT_LB = {"PDF": "📄 PDF", "CSV": "📊 CSV", "BOTH": "📄+📊 দুটোই"}
 OUT_TX = {"PDF": "PDF", "CSV": "CSV", "BOTH": "PDF + CSV"}
-MIN_PRESETS = (10, 20, 30, 50)
+MIN_PRESETS = (1, 5, 10, 20)
 D = {}                                   # injected by register(): send, allowed, deny, lock, bot
-S = dict(mkt="real", tf=1, months=3, mtg=[0, 1], out="PDF", minn=20, pairs=[], page="main", wait=False, wait_at=0.0)
+DEFAULT_UNITS = {"NZDCHF_otc": 0.000005}      # from the MT4 screenshot: "CandleSize unit 0.00000500" on NZDCHF-OTCq M1
+S = dict(mkt="real", tf=1, months=3, mtg=[], pair2=False, out="PDF", minn=5, pairs=[], page="main", wait=False, wait_at=0.0)
+
+
+def manual_units():
+    """{pair: unit} = built-in list + Render variable CS_UNITS (NZDCHF-OTC=0.000005,EURUSD=0.00005 ...). Read on every use, so a restart applies a change."""
+    out = dict(DEFAULT_UNITS)
+    for part in os.environ.get("CS_UNITS", "").replace(";", ",").split(","):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k = k.strip()
+        p = pairs.norm(k) or pairs.norm(k + "-OTC")
+        try:
+            u = float(v.strip())
+        except ValueError:
+            continue
+        if p and u > 0:
+            out[p] = u
+    return out
+
 
 
 # ====================================================================== period helpers
@@ -159,28 +181,15 @@ def _outcome(sig, dsig, side, k, DD, OK):
     return res
 
 
-def _longest_run(vals):
-    """vals: int8 array of -1 (loss) / 1 (win) without skips -> (longest loss run, index where its first run starts or -1)."""
-    if len(vals) == 0:
-        return 0, -1
-    a = np.concatenate(([0], (vals == -1).astype(np.int8), [0]))
-    dd = np.diff(a)
-    st, en = np.flatnonzero(dd == 1), np.flatnonzero(dd == -1)
-    if len(st) == 0:
-        return 0, -1
-    ln = en - st
-    j = int(np.argmax(ln))
-    return int(ln[j]), int(st[j])
-
-
-def _group(sig, code, d, DD, OK, ent, modes):
-    """Statistics per code (code = value*2 + (green?1:0), or just 0/1 for 'all values') over the signal candles `sig`."""
+def _group(sig, code, d, DD, OK, mtgs):
+    """Counts per code (code = value*2 + (green?1:0), or just 0/1 for 'all values') over the signal candles `sig`:
+    n, how many times the next candle reversed / continued / was a doji, and (optional) MTG k wins/losses of a reverse and of a continue trade."""
     if len(sig) == 0:
         return {}
-    dsig, csig, tsig = d[sig], code[sig], ent[sig]
+    dsig, csig = d[sig], code[sig]
     d0 = DD[0][sig]
     isrev, iscont, isdj = d0 == -dsig, d0 == dsig, d0 == 0
-    R = {(sd, k): _outcome(sig, dsig, sd, k, DD, OK) for sd in ("rev", "cont") for k in modes}
+    R = {(sd, k): _outcome(sig, dsig, sd, k, DD, OK) for sd in ("rev", "cont") for k in mtgs}
     order = np.argsort(csig, kind="stable")
     cs = csig[order]
     uniq, starts = np.unique(cs, return_index=True)
@@ -189,28 +198,31 @@ def _group(sig, code, d, DD, OK, ent, modes):
     for u, a, b in zip(uniq, starts, ends):
         pos = order[a:b]
         rec = dict(n=int(b - a), rev=int(isrev[pos].sum()), cont=int(iscont[pos].sum()), doji=int(isdj[pos].sum()), m={})
-        for (sd, k), r in R.items():
+        for key, r in R.items():
             rr = r[pos]
-            keep = rr != 2
-            w, l = int((rr == 1).sum()), int((rr == -1).sum())
-            run, at = _longest_run(rr[keep])
-            when = _ts_str(tsig[pos[keep][at]]) if at >= 0 else ""
-            rec["m"][(sd, k)] = dict(w=w, l=l, b2b=run, when=when)
+            rec["m"][key] = dict(w=int((rr == 1).sum()), l=int((rr == -1).sum()))
         out[int(u)] = rec
     return out
 
 
-def analyze(pair, ts, o, c, tf, months, modes, minn):
-    """-> dict with unit, dates, and statistics (None when there is not enough data)."""
+def analyze(pair, ts, o, c, tf, months, mtgs, pair2=False, unit_fix=None):
+    """-> dict with unit and the counts (None when there is not enough data). mtgs = list of MTG steps (1, 2) wanted as extra columns."""
+    ts = np.asarray(ts, np.int64)
+    o = np.asarray(o, np.float64)
+    c = np.asarray(c, np.float64)
+    raw = np.abs(c - o)
+    raw = raw[np.isfinite(raw) & (raw > 0)]
+    tick = float("%.3g" % raw.min()) if len(raw) else None          # smallest price move in the data (tells which values can exist)
     t, op, cl = build_tf(ts, o, c, tf)
     n = len(t)
     if n < 60:
         return None
-    unit = calc_unit(op, cl)
+    auto = calc_unit(op, cl)
+    unit = unit_fix or auto
     if not unit:
         return None
-    modes = sorted(set(modes)) or [0]
-    kmax = modes[-1]
+    mtgs = sorted(set(k for k in mtgs if k in (1, 2)))
+    kmax = max(mtgs) if mtgs else 0
     d = np.sign(cl - op).astype(np.int8)
     v = np.maximum(1, np.floor(np.abs(cl - op) / unit + 0.5)).astype(np.int64)
     step = tf * 60
@@ -230,234 +242,176 @@ def analyze(pair, ts, o, c, tf, months, modes, minn):
         OK.append(ok)
     ent = tc + step
     entry_ok = OK[0] & (ent >= start_t) & np.isin((ent % 86400) // 3600, hours)
-    dp = np.concatenate(([0], d[:m1 - 1])).astype(np.int8)
-    vp = np.concatenate(([0], v[:m1 - 1]))
-    tp = np.concatenate(([t[0] - 10 ** 9], t[:m1 - 1]))
     single = entry_ok & (dc != 0)
-    pair2 = single & (dp == dc) & (vp == vc) & ((tc - tp) == step)
     code_v = vc * 2 + (dc > 0)
     code_all = (dc > 0).astype(np.int64)
-    res = dict(pair=pair, tf=tf, months=months, unit=unit, modes=modes, minn=minn, n_candles=int(n),
-               first=_ts_str(start_t)[:10], last=_ts_str(t[-1])[:10], hours=hours, otc=pairs.is_otc(pair))
-    sg, p2 = np.flatnonzero(single), np.flatnonzero(pair2)
+    res = dict(pair=pair, tf=tf, months=months, unit=unit, unit_src="manual" if unit_fix else "auto", auto=auto, tick=tick,
+               mtgs=mtgs, pair2=pair2, n_candles=int(n), first=_ts_str(start_t)[:10], last=_ts_str(t[-1])[:10], hours=hours)
+    sg = np.flatnonzero(single)
     res["days"] = int(np.unique(ent[sg] // 86400).size) if len(sg) else 0
-    res["single"] = _group(sg, code_v, d, DD, OK, ent, modes)
-    res["pair2"] = _group(p2, code_v, d, DD, OK, ent, modes)
-    res["all_single"] = _group(sg, code_all, d, DD, OK, ent, modes)
-    res["all_pair2"] = _group(p2, code_all, d, DD, OK, ent, modes)
-    res["n_single"], res["n_pair2"] = int(len(sg)), int(len(p2))
+    res["n_single"] = int(len(sg))
+    res["single"] = _group(sg, code_v, d, DD, OK, mtgs)
+    res["all_single"] = _group(sg, code_all, d, DD, OK, mtgs)
+    res["pair2_rows"], res["all_pair2"], res["n_pair2"] = {}, {}, 0
+    if pair2:
+        dp = np.concatenate(([0], d[:m1 - 1])).astype(np.int8)
+        vp = np.concatenate(([0], v[:m1 - 1]))
+        tp = np.concatenate(([t[0] - 10 ** 9], t[:m1 - 1]))
+        p2 = np.flatnonzero(single & (dp == dc) & (vp == vc) & ((tc - tp) == step))
+        res["n_pair2"] = int(len(p2))
+        res["pair2_rows"] = _group(p2, code_v, d, DD, OK, mtgs)
+        res["all_pair2"] = _group(p2, code_all, d, DD, OK, mtgs)
     return res
 
 
-def wr(rec, sd, k):
-    x = rec["m"][(sd, k)]
+def step_note(res):
+    """How the smallest price move compares with the unit (values then come in steps of that size)."""
+    if not res.get("tick") or not res["unit"]:
+        return 0
+    return int(round(res["tick"] / res["unit"]))
+
+
+def pcs(x, n):
+    return "%d (%.1f%%)" % (x, 100.0 * x / n) if n else "-"
+
+
+def mtg_cell(rec, sd, k):
+    x = rec["m"].get((sd, k))
+    if not x or x["w"] + x["l"] == 0:
+        return "-"
     dn = x["w"] + x["l"]
-    return (100.0 * x["w"] / dn) if dn else None, dn
-
-
-def _name(kind, code):
-    col = "GREEN" if code & 1 else "RED"
-    return ("2x%s" % col if kind == "pair2" else col) + " %d" % (code >> 1)
-
-
-def top_list(res, limit=25):
-    """Best contexts by win ratio of the highest selected mode (decided signals >= minn)."""
-    k = res["modes"][-1]
-    rows = []
-    for kind in ("single", "pair2"):
-        for code, rec in res[kind].items():
-            for sd in ("rev", "cont"):
-                p, dn = wr(rec, sd, k)
-                if p is None or dn < res["minn"]:
-                    continue
-                rows.append((p, dn, kind, code, sd, rec))
-    rows.sort(key=lambda r: (-r[0], -r[1]))
-    return rows[:limit]
+    return "%d/%d (%.1f%%)" % (x["w"], dn, 100.0 * x["w"] / dn)
 
 
 # ====================================================================== CSV
 def make_csv(res):
     out = io.StringIO()
     w = csv.writer(out)
-    head = ["context", "colour", "value", "signals", "next_reverse", "next_continue", "next_doji"]
-    for k in res["modes"]:
-        for sd in ("rev", "cont"):
-            nm = "%s_%s" % (MODE_EN[k], "reverse" if sd == "rev" else "continue")
-            head += [nm + "_win", nm + "_loss", nm + "_win_pct", nm + "_max_b2b_loss", nm + "_b2b_first_when"]
+    head = ["context", "colour", "value", "signals", "next_reversed", "next_continued", "next_doji", "reversed_pct", "continued_pct"]
+    for k in res["mtgs"]:
+        for sd in ("reverse", "continue"):
+            head += ["MTG%d_%s_trade_win" % (k, sd), "MTG%d_%s_trade_loss" % (k, sd)]
     w.writerow(head)
-    for kind, lab in (("single", "single candle"), ("pair2", "2 same colour+value")):
-        for code in sorted(res[kind]):
-            rec = res[kind][code]
-            row = [lab, "GREEN" if code & 1 else "RED", code >> 1, rec["n"], rec["rev"], rec["cont"], rec["doji"]]
-            for k in res["modes"]:
+    blocks = [("single candle", res["single"])] + ([("2 same colour+value", res["pair2_rows"])] if res["pair2"] else [])
+    for lab, rows in blocks:
+        for code in sorted(rows):
+            rec = rows[code]
+            n = rec["n"]
+            row = [lab, "GREEN" if code & 1 else "RED", code >> 1, n, rec["rev"], rec["cont"], rec["doji"],
+                   "%.1f" % (100.0 * rec["rev"] / n) if n else "", "%.1f" % (100.0 * rec["cont"] / n) if n else ""]
+            for k in res["mtgs"]:
                 for sd in ("rev", "cont"):
                     x = rec["m"][(sd, k)]
-                    p, _dn = wr(rec, sd, k)
-                    row += [x["w"], x["l"], "" if p is None else "%.1f" % p, x["b2b"], x["when"]]
+                    row += [x["w"], x["l"]]
             w.writerow(row)
     return out.getvalue().encode("utf-8-sig")
 
 
 # ====================================================================== PDF (English text, Helvetica like engine3)
-def _cell(rec, sd, k):
-    p, dn = wr(rec, sd, k)
-    if p is None:
-        return "-"
-    x = rec["m"][(sd, k)]
-    return "%.1f%%  (L%d)" % (p, x["b2b"])
-
-
 def make_pdf(res):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
-    from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     NAVY, LINE, ZEBRA = colors.Color(0.12, 0.2, 0.36), colors.Color(0.7, 0.72, 0.76), colors.Color(0.96, 0.97, 0.98)
-    GREEN, RED = colors.Color(0.1, 0.55, 0.2), colors.Color(0.75, 0.12, 0.12)
-    GOOD, BAD = colors.Color(0.82, 0.94, 0.82), colors.Color(0.98, 0.86, 0.86)
+    GREEN, RED = colors.Color(0.1, 0.5, 0.2), colors.Color(0.72, 0.12, 0.12)
     h1 = ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=14, leading=17, textColor=NAVY)
     h2 = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=10.5, leading=13, textColor=NAVY, spaceBefore=6, spaceAfter=3)
-    p9 = ParagraphStyle("p9", fontName="Helvetica", fontSize=8, leading=10.2)
+    p9 = ParagraphStyle("p9", fontName="Helvetica", fontSize=8.2, leading=10.6)
     page = landscape(A4)
     M = 20
-    modes, minn = res["modes"], res["minn"]
-    nm = len(modes)
-    cols_w = [52, 42, 44, 44, 40] + [100] * (2 * nm)
-    scale = (page[0] - 2 * M) / float(sum(cols_w))
-    cols_w = [x * scale for x in cols_w]
+    mtgs, minn = res["mtgs"], res["minn"]
 
-    def head_rows():
-        r0 = ["Value", "Signals", "Next candle (share)", "", ""]
-        r1 = ["", "", "Reverse", "Continue", "Doji"]
-        for k in modes:
-            r0 += [MODE_EN[k] + "  (win %  /  longest loss run L)", ""]
-            r1 += ["REVERSE trade", "CONTINUE trade"]
-        return [r0, r1]
-
-    def base_style(nrows):
-        st = [("BACKGROUND", (0, 0), (-1, 1), NAVY), ("TEXTCOLOR", (0, 0), (-1, 1), colors.white),
-              ("FONTNAME", (0, 0), (-1, 1), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 7.2),
-              ("FONTNAME", (0, 2), (-1, -1), "Helvetica"), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+    def table(rows_by_code, title):
+        codes = sorted(set(c >> 1 for c in rows_by_code))
+        data = []
+        for val in codes:
+            g, r = rows_by_code.get(val * 2 + 1), rows_by_code.get(val * 2)
+            if max(g["n"] if g else 0, r["n"] if r else 0) < minn:
+                continue
+            data.append((val, g, r))
+        if not data:
+            return [Paragraph(title, h2), Paragraph("No value has %d or more signals (lower the minimum)." % minn, p9)]
+        r0 = ["Value", "GREEN candle - what the NEXT candle did", "", "", "", "RED candle - what the NEXT candle did", "", "", ""]
+        r1 = ["", "Signals", "Reversed", "Continued", "Doji", "Signals", "Reversed", "Continued", "Doji"]
+        widths = [38, 40, 70, 70, 30, 40, 70, 70, 30]
+        for k in mtgs:
+            r0 += ["MTG%d - wins / decided (win ratio) within MTG%d" % (k, k), "", "", ""]
+            r1 += ["GREEN\nreverse trade", "GREEN\ncontinue trade", "RED\nreverse trade", "RED\ncontinue trade"]
+            widths += [96, 96, 96, 96]
+        rows = [r0, r1]
+        st = [("BACKGROUND", (0, 0), (0, 1), NAVY), ("BACKGROUND", (1, 0), (4, 1), GREEN), ("BACKGROUND", (5, 0), (8, 1), RED),
+              ("TEXTCOLOR", (0, 0), (-1, 1), colors.white), ("FONTNAME", (0, 0), (-1, 1), "Helvetica-Bold"),
+              ("FONTSIZE", (0, 0), (-1, -1), 6.9 if mtgs else 7.6), ("FONTNAME", (0, 2), (-1, -1), "Helvetica"), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
               ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("GRID", (0, 0), (-1, -1), 0.4, LINE),
-              ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
-              ("SPAN", (0, 0), (0, 1)), ("SPAN", (1, 0), (1, 1)), ("SPAN", (2, 0), (4, 0))]
-        for i in range(nm):
-            st.append(("SPAN", (5 + 2 * i, 0), (6 + 2 * i, 0)))
-        for r in range(2, nrows):
-            if r % 2 == 1:
-                st.append(("BACKGROUND", (0, r), (-1, r), ZEBRA))
-        return st
-
-    def data_row(label, rec):
-        n = rec["n"]
-        pc = lambda x: "%.1f%%" % (100.0 * x / n) if n else "-"  # noqa: E731
-        row = [label, n, pc(rec["rev"]), pc(rec["cont"]), pc(rec["doji"])]
-        for k in modes:
-            row += [_cell(rec, "rev", k), _cell(rec, "cont", k)]
-        return row
-
-    def shade(style, r, rec):
-        for i, k in enumerate(modes):
-            for j, sd in enumerate(("rev", "cont")):
-                p, dn = wr(rec, sd, k)
-                if p is None:
-                    continue
-                c = 5 + 2 * i + j
-                if p >= 80:
-                    style.append(("BACKGROUND", (c, r), (c, r), GOOD))
-                    style.append(("FONTNAME", (c, r), (c, r), "Helvetica-Bold"))
-                elif p < 50:
-                    style.append(("BACKGROUND", (c, r), (c, r), BAD))
-
-    def table(rows_data, label_col_color=None):
-        rows = head_rows() + [r for r, _rec in rows_data]
-        st = base_style(len(rows))
-        for i, (_r, rec) in enumerate(rows_data):
-            shade(st, 2 + i, rec)
-            if label_col_color is not None:
-                st.append(("TEXTCOLOR", (0, 2 + i), (0, 2 + i), label_col_color))
-                st.append(("FONTNAME", (0, 2 + i), (0, 2 + i), "Helvetica-Bold"))
-        t = Table(rows, repeatRows=2, colWidths=cols_w)
+              ("TOPPADDING", (0, 0), (-1, -1), 1.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
+              ("SPAN", (0, 0), (0, 1)), ("SPAN", (1, 0), (4, 0)), ("SPAN", (5, 0), (8, 0))]
+        for i in range(len(mtgs)):
+            c0 = 9 + 4 * i
+            st += [("SPAN", (c0, 0), (c0 + 3, 0)), ("BACKGROUND", (c0, 0), (c0 + 1, 1), GREEN), ("BACKGROUND", (c0 + 2, 0), (c0 + 3, 1), RED),
+                   ("TEXTCOLOR", (c0, 0), (c0 + 3, 1), colors.white)]
+        for i, (val, g, r) in enumerate(data):
+            row = [val]
+            for rec in (g, r):
+                if rec:
+                    row += [rec["n"], pcs(rec["rev"], rec["n"]), pcs(rec["cont"], rec["n"]), rec["doji"]]
+                else:
+                    row += ["-", "-", "-", "-"]
+            for k in mtgs:
+                for rec in (g, r):
+                    for sd in ("rev", "cont"):
+                        row.append(mtg_cell(rec, sd, k) if rec else "-")
+            rows.append(row)
+            ri = 2 + i
+            st += [("FONTNAME", (0, ri), (0, ri), "Helvetica-Bold")]
+            for rec, c0 in ((g, 1), (r, 5)):
+                if rec and rec["rev"] != rec["cont"]:
+                    cc = c0 + 1 if rec["rev"] > rec["cont"] else c0 + 2
+                    st.append(("FONTNAME", (cc, ri), (cc, ri), "Helvetica-Bold"))
+                    st.append(("BACKGROUND", (cc, ri), (cc, ri), colors.Color(0.9, 0.95, 0.88)))
+            if i % 2 == 1:
+                st.append(("BACKGROUND", (0, ri), (0, ri), ZEBRA))
+        sc = (page[0] - 2 * M) / float(sum(widths))
+        t = Table(rows, repeatRows=2, colWidths=[w_ * sc for w_ in widths])
         t.setStyle(TableStyle(st))
-        return t
+        return [Paragraph(title, h2), t]
 
     story = [Paragraph("%s  -  Candle Size Report  (M%d)" % (pairs.pretty(res["pair"]), res["tf"]), h1)]
+    stp = step_note(res)
     story.append(Paragraph(
-        "Period: %s to %s  (%d trading days, last %s)   |   Entry hours %02d:00-23:59 BDT (UTC+6)   |   Unit: %s  (value = candle body / unit, same as the MT4 CandleSize indicator)   |   "
-        "Modes: %s   |   Minimum signals per row: %d" % (
+        "Period: %s to %s  (%d trading days, last %s)   |   Entry hours %02d:00-23:59 BDT (UTC+6)   |   Unit: <b>%s</b> (%s)   |   Candles of M%d: %d" % (
             res["first"], res["last"], res["days"], period_label_en(res["months"]), res["hours"][0], fmt_unit(res["unit"]),
-            ", ".join(MODE_EN[k] for k in modes), minn), p9))
-    story.append(Paragraph(
-        "<b>How to read:</b> a signal is a closed candle (or a pair of back-to-back candles with the same colour and the same value). The <b>next candle</b> is the entry candle. "
-        "<b>REVERSE trade</b> = you trade against the colour of the signal candle(s) (after GREEN you sell, after RED you buy). <b>CONTINUE trade</b> = you trade with the colour. "
-        "<b>Non-MTG</b> win = the entry candle goes your way. <b>MTG1</b> = the 2nd candle may win it, <b>MTG2</b> = the 3rd candle (every earlier candle went the wrong way); all wrong = loss. "
-        "Doji (open = close) or a missing candle is skipped: neither win nor loss and it does not break a loss run. "
-        "<b>L</b> = longest run of back-to-back losses of that row, in time order (continues across days); the CSV says when it first happened. "
-        "Green cell = win ratio 80%% or more, red cell = below 50%%. Rows with fewer than %d decided signals are left out of the PDF (they are in the CSV)." % minn, p9))
+            "set by hand" if res["unit_src"] == "manual" else "automatic, same rule as the MT4 indicator", res["tf"], res["n_candles"]), p9))
+    note = ("<b>How to read:</b> Value = candle body / unit, the same number the MT4 CandleSize indicator prints under the candle. "
+            "Example: row <b>16</b>, GREEN side: every time a GREEN candle with value 16 closed, the NEXT candle <b>Reversed</b> (went RED) that many times, "
+            "<b>Continued</b> (went GREEN) that many times, or was a <b>Doji</b> (open = close). The %% is out of the Signals of that row; the bigger side is bold. "
+            "The RED side is the same for RED candles (reversed = the next candle went GREEN). Rows with fewer than %d signals on both sides are left out of the PDF (the CSV has all)." % minn)
+    if stp >= 2:
+        note += " <b>Note:</b> the smallest price move in the data is %s = about %d units, so values come in steps of ~%d (e.g. 2, 4, 6 ...)." % (
+            "%g" % res["tick"], stp, stp)
+    story.append(Paragraph(note, p9))
     story.append(Spacer(1, 4))
 
-    # ---- overall
-    story.append(Paragraph("Overall (all values together)", h2))
-    allrows = []
-    for key, lab in (("all_single", "ALL GREEN"), ("all_single", "ALL RED"), ("all_pair2", "2x GREEN"), ("all_pair2", "2x RED")):
-        code = 1 if "GREEN" in lab else 0
-        rec = res[key].get(code)
+    # ---- overall counts
+    ov = [["All values together", "Signals", "Reversed", "Continued", "Doji"]]
+    for code, lab in ((1, "After a GREEN candle"), (0, "After a RED candle")):
+        rec = res["all_single"].get(code)
         if rec:
-            allrows.append((data_row(lab, rec), rec))
-    if allrows:
-        story.append(table(allrows))
-    else:
-        story.append(Paragraph("No signals in this period.", p9))
-    story.append(Paragraph("<i>ALL = every candle of that colour, whatever the value. 2x = two back-to-back candles with the same colour and the same value (the MT4 B2B reversal signal).</i>", p9))
-
-    # ---- top
-    tl = top_list(res)
-    story.append(Paragraph("Best 25 slots  -  ranked by %s win ratio (decided signals >= %d)" % (MODE_EN[modes[-1]], minn), h2))
-    if tl:
-        head = ["#", "Slot", "Trade", "Signals"] + ["%s win" % MODE_EN[k] for k in modes] + ["L (%s)" % MODE_EN[modes[-1]], "Longest loss run first at"]
-        rows = [head]
-        st = [("BACKGROUND", (0, 0), (-1, 0), NAVY), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-              ("FONTSIZE", (0, 0), (-1, -1), 7.4), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-              ("GRID", (0, 0), (-1, -1), 0.4, LINE), ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6)]
-        for i, (p, dn, kind, code, sd, rec) in enumerate(tl):
-            x = rec["m"][(sd, modes[-1])]
-            side_dir = ("SELL" if code & 1 else "BUY") if sd == "rev" else ("BUY" if code & 1 else "SELL")
-            r = [i + 1, _name(kind, code), "%s (%s)" % ("REVERSE" if sd == "rev" else "CONTINUE", side_dir), rec["n"]]
-            for k in modes:
-                pk, dk = wr(rec, sd, k)
-                r.append("-" if pk is None else "%.1f%% (%d)" % (pk, dk))
-            r += [x["b2b"], x["when"] or "-"]
-            rows.append(r)
-            st.append(("TEXTCOLOR", (1, i + 1), (1, i + 1), GREEN if code & 1 else RED))
-            st.append(("FONTNAME", (1, i + 1), (1, i + 1), "Helvetica-Bold"))
-            if i % 2 == 1:
-                st.append(("BACKGROUND", (0, i + 1), (-1, i + 1), ZEBRA))
-        cw = [24, 70, 100, 44] + [70] * nm + [62, 120]
-        sc = (page[0] - 2 * M) / float(sum(cw))
-        t = Table(rows, repeatRows=1, colWidths=[x * sc for x in cw])
-        t.setStyle(TableStyle(st))
-        story.append(t)
-        story.append(Paragraph("<i>(number in brackets) = decided signals of that mode.</i>", p9))
-    else:
-        story.append(Paragraph("No row has %d or more decided signals - lower the minimum signals." % minn, p9))
-
-    # ---- per colour / value tables
-    for kind, ttl in (("single", "After ONE candle of that colour and value"), ("pair2", "After TWO back-to-back candles with the same colour and the same value")):
-        for colr, lab, tc in ((1, "GREEN", GREEN), (0, "RED", RED)):
-            data = []
-            for code in sorted(c for c in res[kind] if (c & 1) == colr):
-                rec = res[kind][code]
-                if rec["n"] < minn:
-                    continue
-                data.append((data_row("%s %d" % (lab if kind == "single" else "2x" + lab, code >> 1), rec), rec))
-            story.append(PageBreak())
-            story.append(Paragraph("%s  -  %s" % (ttl, lab), h2))
-            if data:
-                story.append(table(data, tc))
-            else:
-                story.append(Paragraph("No value has %d or more signals." % minn, p9))
-
+            ov.append([lab, rec["n"], pcs(rec["rev"], rec["n"]), pcs(rec["cont"], rec["n"]), pcs(rec["doji"], rec["n"])])
+    if res["pair2"]:
+        for code, lab in ((1, "After 2 GREEN candles, same value"), (0, "After 2 RED candles, same value")):
+            rec = res["all_pair2"].get(code)
+            if rec:
+                ov.append([lab, rec["n"], pcs(rec["rev"], rec["n"]), pcs(rec["cont"], rec["n"]), pcs(rec["doji"], rec["n"])])
+    t0 = Table(ov, colWidths=[170, 60, 100, 100, 90], hAlign="LEFT")
+    t0.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), NAVY), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                            ("FONTSIZE", (0, 0), (-1, -1), 8), ("GRID", (0, 0), (-1, -1), 0.4, LINE), ("ALIGN", (1, 0), (-1, -1), "CENTER")]))
+    story.append(t0)
+    story += table(res["single"], "After ONE candle - GREEN and RED side by side, value by value")
+    if res["pair2"]:
+        story.append(PageBreak())
+        story += table(res["pair2_rows"], "After TWO back-to-back candles with the SAME colour and the SAME value")
     bio = io.BytesIO()
     doc = SimpleDocTemplate(bio, pagesize=page, leftMargin=M, rightMargin=M, topMargin=M, bottomMargin=M,
                             title="%s M%d candle size report" % (res["pair"], res["tf"]))
@@ -468,29 +422,15 @@ def make_pdf(res):
 
 # ====================================================================== Telegram text (Bengali)
 def summary_text(res):
-    modes = res["modes"]
-    k = modes[-1]
     L = ["📊 %s • %d মিনিট • %s (%s → %s) • %d ট্রেডিং-দিন" % (pairs.pretty(res["pair"]), res["tf"], period_label(res["months"]), res["first"], res["last"], res["days"]),
-         "📏 ইউনিট: %s (ইন্ডিকেটরের AutoUnit-এর মতো) • সিগন্যাল ক্যান্ডেল: %d • পরপর ২টা একই রঙ+মান: %d" % (fmt_unit(res["unit"]), res["n_single"], res["n_pair2"]), ""]
-    for code, lab in ((1, "🟢 সব গ্রিন ক্যান্ডেলের পর"), (0, "🔴 সব রেড ক্যান্ডেলের পর")):
+         "📏 ইউনিট: %s (%s)%s" % (fmt_unit(res["unit"]), "হাতে দেওয়া" if res["unit_src"] == "manual" else "অটো — ইন্ডিকেটরের নিয়মে",
+                                  " • মান ~%d-এর ধাপে আসবে (দামের ক্ষুদ্রতম ধাপ ÷ ইউনিট)" % step_note(res) if step_note(res) >= 2 else ""), ""]
+    for code, lab in ((1, "🟢 গ্রিন ক্যান্ডেলের পর"), (0, "🔴 রেড ক্যান্ডেলের পর")):
         rec = res["all_single"].get(code)
         if rec and rec["n"]:
-            n = rec["n"]
-            L.append("%s: রিভার্স %.0f%% • কন্টিনিউ %.0f%% • ডোজি %.0f%% (n=%d)" % (lab, 100.0 * rec["rev"] / n, 100.0 * rec["cont"] / n, 100.0 * rec["doji"] / n, n))
-    for code, lab in ((1, "🟢🟢 পরপর ২টা একই গ্রিন+মান"), (0, "🔴🔴 পরপর ২টা একই রেড+মান")):
-        rec = res["all_pair2"].get(code)
-        if rec and rec["n"]:
-            p, dn = wr(rec, "rev", k)
-            L.append("%s: রিভার্স ট্রেড %s %s (n=%d)" % (lab, MODE_LB[k], "-" if p is None else "%.1f%%" % p, rec["n"]))
-    tl = top_list(res, 8)
+            L.append("%s (সব মান মিলিয়ে, n=%d): রিভার্স %d • কন্টিনিউ %d • ডোজি %d" % (lab, rec["n"], rec["rev"], rec["cont"], rec["doji"]))
     L.append("")
-    if tl:
-        L.append("🏆 সেরা স্লট (%s উইন রেট, ন্যূনতম %d সিগন্যাল):" % (MODE_LB[k], res["minn"]))
-        for p, dn, kind, code, sd, rec in tl:
-            x = rec["m"][(sd, k)]
-            L.append("%s %s → %s %.1f%% (n=%d, B2B লস %d)" % ("🟢" if code & 1 else "🔴", _name(kind, code), "রিভার্স" if sd == "rev" else "কন্টিনিউ", p, dn, x["b2b"]))
-    else:
-        L.append("ন্যূনতম %d সিগন্যালের মতো কোনো স্লট নেই — ন্যূনতম নমুনা কমাও বা সময়কাল বাড়াও।" % res["minn"])
+    L.append("প্রতিটা মানের আলাদা গণনা PDF/CSV-তে — গ্রিন আর রেড পাশাপাশি।")
     return "\n".join(L)
 
 
@@ -501,15 +441,19 @@ def tick(on, label):
 
 def text_main():
     ps = ", ".join(pairs.pretty(p) for p in S["pairs"]) or "— (বাছাই করোনি)"
-    ms = " + ".join(MODE_LB[k] for k in sorted(S["mtg"]))
+    ms = ("শুধু রিভার্স/কন্টিনিউ গণনা" + "".join(" + MTG%d কলাম" % k for k in sorted(S["mtg"]))) 
+    man = manual_units()
+    mu = ", ".join("%s %s" % (pairs.pretty(p), fmt_unit(u)) for p, u in sorted(man.items()))
     t = ("🔢 ক্যান্ডেল সাইজ রিপোর্ট\n\n"
-         "ইন্ডিকেটরের মতোই প্রতিটা ক্যান্ডেলের মান (বডি ÷ ইউনিট) ধরে দেখায়: গ্রিন/রেড ক্যান্ডেলে কোন মান আসার পর পরের ক্যান্ডেল রিভার্স করে, কোনটায় কন্টিনিউ করে — "
-         "আর পরপর ২টা একই রঙ+একই মানের পরে কী হয়। নন-MTG / MTG উইন রেট আর ব্যাক-টু-ব্যাক লসসহ।\n\n"
-         "⚙️ এখনকার সেটিং:\n• টাইম ফ্রেম: %d মিনিট\n• সময়কাল: %s\n• MTG: %s\n• আউটপুট: %s\n• ন্যূনতম নমুনা: %d সিগন্যাল\n• পেয়ার: %s\n\n"
-         "পেয়ার বাছাই করে ▶️ চালাও চাপো। (/csreport USDJPY EURJPY লিখলে পেয়ার আগে থেকেই বাছা হবে)" % (
-             S["tf"], period_label(S["months"]), ms, OUT_TX[S["out"]], S["minn"], ps))
+         "ইন্ডিকেটর চার্টে যে মান দেখায় (যেমন 16, 56, 184) ঠিক সেই মান ধরে গোনে: গ্রিন ক্যান্ডেলে 16 আসার পর পরের ক্যান্ডেল কতবার রিভার্স করল, কতবার কন্টিনিউ করল। "
+         "রেডের জন্যও একই — গ্রিন আর রেড পাশাপাশি, মান ধরে ধরে।\n\n"
+         "⚙️ এখনকার সেটিং:\n• টাইম ফ্রেম: %d মিনিট\n• সময়কাল: %s\n• MTG: %s\n• পরপর ২টা একই রঙ+মান: %s\n• আউটপুট: %s\n• ন্যূনতম নমুনা: %d সিগন্যাল\n• পেয়ার: %s\n\n"
+         "ℹ️ ইউনিট ঠিক করে মান। হাতে দেওয়া ইউনিট: %s। বাকি পেয়ারে অটো (ইন্ডিকেটরের নিয়মে)। "
+         "📏 ইউনিট দেখো বাটনে প্রতি পেয়ারের ইউনিট দেখা যাবে — MT4 ড্যাশবোর্ডের সাথে মিলিয়ে নিও।\n\n"
+         "পেয়ার বাছাই করে ▶️ চালাও চাপো।" % (
+             S["tf"], period_label(S["months"]), ms, "চালু" if S["pair2"] else "বন্ধ", OUT_TX[S["out"]], S["minn"], ps, mu or "নেই"))
     if S["mkt"] == "otc":
-        t += "\n\n🧪 মার্কেট: OTC — পুরো ২৪ ঘণ্টা (০০:০০–২৩:৫৯); ডেটা OTC Neon ডাটাবেজ থেকে (একদিন আগের পর্যন্ত)।\nপেয়ার বাছাই করার আগে মার্কেট ঠিক আছে কি না দেখে নাও।"
+        t += "\n\n🧪 মার্কেট: OTC — পুরো ২৪ ঘণ্টা (০০:০০–২৩:৫৯); ডেটা OTC Neon ডাটাবেজ থেকে (একদিন আগের পর্যন্ত)।"
     else:
         t += "\n\n🌍 মার্কেট: রিয়েল — দুপুর ১২:০০ থেকে ২৩:৫৯ (BDT)"
     return t
@@ -532,10 +476,11 @@ def kb_main():
         [Btn(tick(S["tf"] == v, "%d মিনিট" % v), callback_data="cs:tf:%d" % v) for v in (1, 3, 5)],
         [Btn(tick(S["months"] == v, period_label(v)), callback_data="cs:mo:%d" % v) for v in PRESETS]
         + [Btn(tick(custom, "✏️ " + period_label(S["months"]) if custom else "✏️"), callback_data="cs:mo:custom")],
-        [Btn(tick(k in S["mtg"], MODE_LB[k]), callback_data="cs:mtg:%d" % k) for k in (0, 1, 2)],
+        [Btn(tick(k in S["mtg"], "MTG%d কলাম" % k), callback_data="cs:mtg:%d" % k) for k in (1, 2)]
+        + [Btn(tick(S["pair2"], "২টা একই মান"), callback_data="cs:p2:0")],
         [Btn(tick(S["out"] == v, lb), callback_data="cs:out:" + v) for v, lb in OUT_LB.items()],
         [Btn(tick(S["minn"] == v, "n≥%d" % v), callback_data="cs:min:%d" % v) for v in MIN_PRESETS],
-        [Btn("💱 পেয়ার (%d)" % len(S["pairs"]), callback_data="cs:pg:pairs")],
+        [Btn("💱 পেয়ার (%d)" % len(S["pairs"]), callback_data="cs:pg:pairs"), Btn("📏 ইউনিট দেখো", callback_data="cs:units:0")],
         [Btn("▶️ চালাও", callback_data="cs:run:0")]])
 
 
@@ -585,18 +530,20 @@ async def job(chat_id, prog, st):
     days = period_days(st["months"])
     nodata = []
     bot = D["bot"]()
+    man = manual_units()
     try:
         async with D["lock"]:                     # same lock as the scans / engines (Render's small RAM)
             for i, pair in enumerate(st["pairs"]):
                 await progress("⏳ ক্যান্ডেল সাইজ রিপোর্ট: %d/%d • %s" % (i + 1, len(st["pairs"]), pairs.pretty(pair)))
                 now = int(time.time())
                 ts, o, c = await asyncio.to_thread(source.load_oc, pair, now - (max(days, 7) + 3) * 86400, now + 86400)
-                res = await asyncio.to_thread(analyze, pair, ts, o, c, st["tf"], st["months"], st["mtg"], st["minn"])
+                res = await asyncio.to_thread(analyze, pair, ts, o, c, st["tf"], st["months"], st["mtg"], st["pair2"], man.get(pair))
                 if res is None or not res["n_single"]:
                     nodata.append(pairs.pretty(pair))
                     continue
+                res["minn"] = st["minn"]
                 tag = "%s_M%d_%s" % (pair, st["tf"], stamp)
-                head = "📊 %s • %d মিনিট • %s (%s → %s)" % (pairs.pretty(pair), st["tf"], period_label(st["months"]), res["first"], res["last"])
+                head = "📊 %s • %d মিনিট • %s (%s → %s) • ইউনিট %s" % (pairs.pretty(pair), st["tf"], period_label(st["months"]), res["first"], res["last"], fmt_unit(res["unit"]))
                 if st["out"] in ("PDF", "BOTH"):
                     await progress("⏳ PDF বানাচ্ছি: %s" % pairs.pretty(pair))
                     bio = await asyncio.to_thread(make_pdf, res)
@@ -618,6 +565,55 @@ async def job(chat_id, prog, st):
     await D["send"](chat_id, "✅ ক্যান্ডেল সাইজ রিপোর্ট শেষ।")
 
 
+async def units_job(chat_id, prog, st):
+    """Lists the unit of every pair: AUTO (indicator's rule on the bot's data), MANUAL (if set) and the smallest price move (-> value step)."""
+    plist = st["pairs"] or list(pairs.plist(st["mkt"]))
+    miss = data_missing(plist)
+    if miss:
+        return await prog.edit_text("❌ " + miss)
+    man = manual_units()
+    rows = []
+    try:
+        async with D["lock"]:
+            for i, pair in enumerate(plist):
+                try:
+                    await prog.edit_text("⏳ ইউনিট হিসাব: %d/%d • %s" % (i + 1, len(plist), pairs.pretty(pair)))
+                except BadRequest:
+                    pass
+                now = int(time.time())
+                ts, o, c = await asyncio.to_thread(source.load_oc, pair, now - 6 * 86400, now + 86400)
+                t, op, cl = build_tf(ts, o, c, st["tf"])
+                auto = calc_unit(op, cl) if len(t) >= 60 else None
+                raw = np.abs(np.asarray(c, float) - np.asarray(o, float))
+                raw = raw[np.isfinite(raw) & (raw > 0)]
+                tk = float("%.3g" % raw.min()) if len(raw) else None
+                use = man.get(pair) or auto
+                stp = int(round(tk / use)) if (tk and use) else 0
+                rows.append((pairs.pretty(pair), fmt_unit(auto) if auto else "-", fmt_unit(man[pair]) if pair in man else "-", ("%g" % tk) if tk else "-", stp or "-"))
+    except Exception as e:  # noqa
+        log.exception("csreport units failed")
+        return await prog.edit_text("❌ ইউনিট বের হয়নি: %s" % e)
+    w0 = max(len(r[0]) for r in rows) if rows else 8
+    lines = ["%s  %-11s %-10s %-9s %s" % ("পেয়ার".ljust(w0), "অটো", "হাতে", "ক্ষুদ্র-ধাপ", "মান-ধাপ")]
+    lines += ["%s  %-11s %-10s %-9s %s" % (r[0].ljust(w0), r[1], r[2], r[3], r[4]) for r in rows]
+    head = ("📏 ইউনিট তালিকা (%d মিনিট, %s)\nঅটো = ইন্ডিকেটরের নিয়মে বটের ডেটা থেকে • হাতে = ম্যানুয়াল ইউনিট (থাকলে সেটাই ব্যবহার হয়) • "
+            "মান-ধাপ = ক্ষুদ্রতম দামের ধাপ ÷ ইউনিট (2 মানে মান 2, 4, 6… এভাবে আসবে)\nMT4 ড্যাশবোর্ডের \"CandleSize unit …\"-এর সাথে মিলিয়ে নিও। না মিললে MT4-র ইউনিটটা আমাকে পাঠাও, বা Render-এ CS_UNITS দাও "
+            "(যেমন CS_UNITS=NZDCHF-OTC=0.000005,BRLUSD-OTC=0.00001)।" % (st["tf"], "OTC" if st["mkt"] == "otc" else "রিয়েল"))
+    try:
+        await prog.delete()
+    except Exception:  # noqa
+        pass
+    await D["send"](chat_id, head)
+    chunk = []
+    for ln in lines:
+        chunk.append(ln)
+        if sum(len(x) + 1 for x in chunk) > 3300:
+            await D["send"](chat_id, "<pre>" + html.escape("\n".join(chunk)) + "</pre>", parse_mode="HTML")
+            chunk = []
+    if chunk:
+        await D["send"](chat_id, "<pre>" + html.escape("\n".join(chunk)) + "</pre>", parse_mode="HTML")
+
+
 async def cmd_csreport(update, ctx):
     if not D["allowed"](update):
         return await D["deny"](update)
@@ -634,15 +630,15 @@ async def on_cb(update, ctx):
     if not D["allowed"](update):
         return await q.answer("অনুমতি নেই", show_alert=True)
     _, key, val = q.data.split(":", 2)
-    if key == "run":
-        if not S["pairs"]:
+    if key in ("run", "units"):
+        if key == "run" and not S["pairs"]:
             return await q.answer("আগে অন্তত একটা পেয়ার বাছো", show_alert=True)
         if D["lock"].locked():
             return await q.answer("একটা স্ক্যান চলছে, শেষ হলে চাপো।", show_alert=True)
         await q.answer("শুরু হচ্ছে…")
-        prog = await q.message.reply_text("⏳ ক্যান্ডেল সাইজ রিপোর্ট শুরু…")
+        prog = await q.message.reply_text("⏳ ক্যান্ডেল সাইজ %s শুরু…" % ("রিপোর্ট" if key == "run" else "ইউনিট হিসাব"))
         st = dict(S, pairs=list(S["pairs"]), mtg=sorted(S["mtg"]))
-        ctx.application.bot_data["csreport_job"] = asyncio.create_task(job(q.message.chat_id, prog, st))
+        ctx.application.bot_data["csreport_job"] = asyncio.create_task((job if key == "run" else units_job)(q.message.chat_id, prog, st))
         return
     await q.answer()
     if key == "mk":
@@ -661,12 +657,9 @@ async def on_cb(update, ctx):
         S["months"] = int(val)
     elif key == "mtg":
         k = int(val)
-        if k in S["mtg"]:
-            if len(S["mtg"]) == 1:
-                return await q.answer("অন্তত একটা মোড চালু থাকতে হবে", show_alert=True)
-            S["mtg"] = [x for x in S["mtg"] if x != k]
-        else:
-            S["mtg"] = sorted(S["mtg"] + [k])
+        S["mtg"] = [x for x in S["mtg"] if x != k] if k in S["mtg"] else sorted(S["mtg"] + [k])
+    elif key == "p2":
+        S["pair2"] = not S["pair2"]
     elif key == "out":
         S["out"] = val
     elif key == "min":
