@@ -167,19 +167,23 @@ def analyze(pair, ts, o, c, tf, months, N, lv, mtgs):
     start_t = (last_day - days + 1) * 86400
     hours = HOURS_ALL if pairs.is_otc(pair) else HOURS_REAL
     hm = (t >= start_t) & np.isin((t % 86400) // 3600, hours)
-    gcnt, rcnt = int(((d > 0) & hm).sum()), int(((d < 0) & hm).sum())
+    gcnt, rcnt, jcnt = int(((d > 0) & hm).sum()), int(((d < 0) & hm).sum()), int(((d == 0) & hm).sum())
     if gcnt + rcnt < 100:
         return None
     base = {1: gcnt / float(gcnt + rcnt), -1: rcnt / float(gcnt + rcnt)}
+    tot_c = float(gcnt + rcnt + jcnt)
+    probs = {1: (gcnt / tot_c, rcnt / tot_c), -1: (rcnt / tot_c, gcnt / tot_c)}   # (same colour, opposite colour) among ALL candles incl. doji
     inper = np.isin(((t + step) % 86400) // 3600, hours) & ((t + step) >= start_t)
     up = (d > 0) & ((ci // Sx) > (oi // Sx))
     dn = (d < 0) & ((-((-ci) // Sx)) < (-((-oi) // Sx)))
     mtgs = sorted(set(k for k in mtgs if k in (1, 2)))
     kmax = max(mtgs) if mtgs else 0
     M = N + kmax
-    mid = start_t + (int(t[-1]) - start_t) // 2
-    res = dict(pair=pair, tf=tf, months=months, N=N, lv=lv, digits=digits, level=Sx / sc, mtgs=mtgs, n_candles=int(n_c), base=base,
-               first=_ts_str(start_t)[:10], last=_ts_str(t[-1])[:10], hours=hours, days=int(np.unique(t[hm] // 86400).size))
+    data_start = max(start_t, int(t[0]))                  # the database may hold less than the period asked for
+    mid = data_start + (int(t[-1]) - data_start) // 2
+    res = dict(pair=pair, tf=tf, months=months, N=N, lv=lv, digits=digits, level=Sx / sc, mtgs=mtgs, n_candles=int(n_c), base=base, probs=probs,
+               first=_ts_str(data_start)[:10], last=_ts_str(t[-1])[:10], hours=hours, days=int(np.unique(t[hm] // 86400).size),
+               req_days=days, data_days=int((int(t[-1]) - data_start) // 86400) + 1)
     for key, mask, dirv in (("g", up & inper, 1), ("r", dn & inper, -1)):
         sig = np.flatnonzero(mask)
         E = int(len(sig))
@@ -252,6 +256,24 @@ def make_csv(results):
     return out.getvalue().encode("utf-8-sig")
 
 
+def luck(pr, k):
+    """Win ratio of a 'same colour' trade by pure luck (coin-flip candles with the pair's own colour/doji shares) with k MTG steps.
+    pr = (P same colour, P opposite colour) of an ordinary candle; a doji or missing candle skips the trade (neither win nor loss)."""
+    s_, o_ = pr
+    win = sum((o_ ** i) * s_ for i in range(k + 1))
+    loss = o_ ** (k + 1)
+    return win / (win + loss) if (win + loss) else 0.0
+
+
+def verdict(results, minn):
+    """One plain sentence: does any candle number clearly beat the normal rate?"""
+    cells = all_cells(results, minn)
+    if not cells:
+        return None, []
+    good = sorted([c for c in cells if c[2]["z"] >= 2], key=lambda c: -c[2]["z"])
+    return cells, good
+
+
 # ====================================================================== PDF (English text)
 def make_pdf(results, st):
     from reportlab.lib import colors
@@ -259,12 +281,12 @@ def make_pdf(results, st):
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-    NAVY, LINE, ZEBRA = colors.Color(0.12, 0.2, 0.36), colors.Color(0.7, 0.72, 0.76), colors.Color(0.96, 0.97, 0.98)
+    NAVY, LINE = colors.Color(0.12, 0.2, 0.36), colors.Color(0.7, 0.72, 0.76)
     GREEN, RED = colors.Color(0.1, 0.5, 0.2), colors.Color(0.72, 0.12, 0.12)
     Z3P, Z2P, Z2N, Z3N = colors.Color(0.55, 0.82, 0.55), colors.Color(0.82, 0.94, 0.82), colors.Color(0.98, 0.86, 0.86), colors.Color(0.95, 0.6, 0.6)
     h1 = ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=14, leading=17, textColor=NAVY)
     h2 = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=10.5, leading=13, textColor=NAVY, spaceBefore=6, spaceAfter=3)
-    p9 = ParagraphStyle("p9", fontName="Helvetica", fontSize=8.2, leading=10.6)
+    p9 = ParagraphStyle("p9", fontName="Helvetica", fontSize=8.6, leading=11.4)
     page = landscape(A4)
     M = 20
     N, minn = st["N"], st["minn"]
@@ -275,29 +297,47 @@ def make_pdf(results, st):
         return Z3P if z >= 3 else (Z2P if z >= 2 else (Z3N if z <= -3 else (Z2N if z <= -2 else None)))
 
     story = [Paragraph("Round Number Breakout Report  (M%d)" % r0["tf"], h1)]
+    short = [pairs.pretty(r["pair"]) for r in results if r["data_days"] + 2 < r["req_days"]]
     story.append(Paragraph(
-        "Period: %s to %s (last %s)   |   Round number = price with %s   |   Pairs: %d   |   Entry hours: real 12:00-23:59, OTC 00:00-23:59 BDT (UTC+6)   |   "
-        "Minimum breakouts per row: %d" % (r0["first"], r0["last"], period_label_en(r0["months"]), lvl, len(results), minn), p9))
+        "Data used: %s to %s (%d days)%s   |   Round number = price with %s   |   Pairs: %d   |   Entry hours: real 12:00-23:59, OTC 00:00-23:59 BDT (UTC+6)" % (
+            r0["first"], r0["last"], r0["data_days"],
+            ("  - you asked for %s but the database only holds this much for: %s" % (period_label_en(r0["months"]), ", ".join(short))) if short else "",
+            lvl, len(results), ), p9))
+    story.append(Spacer(1, 3))
+    cells, good = verdict(results, minn)
+    story.append(Paragraph("In plain words", h2))
     story.append(Paragraph(
-        "<b>What this shows:</b> a <b>GREEN break</b> = a candle that opens below a round number and closes at or above it; a <b>RED break</b> = opens above and closes at or below it "
-        "(database has open/close only, so it is the candle body that crosses the level). For every pair the table says how often candle <b>#n after the break candle</b> "
-        "(#1 = the very next candle) has the <b>same colour</b> as the break candle. "
-        "<b>Baseline</b> = how often a candle of that colour appears at all in that pair and period (about 50%%): only a number clearly above the baseline means something. "
-        "<b>z</b> = distance from the baseline in standard deviations. Cell colour: dark green z >= 3, light green z >= 2, light red z <= -2, dark red z <= -3. "
-        "<b>Careful:</b> with many pairs x %d candle numbers x 2 colours, about 1 cell in 20 reaches |z| >= 2 by pure luck, and nearby breakouts overlap, so treat a green cell as a "
-        "<b>lead to verify</b> (check that both halves of the period agree - see the pair pages - and re-run on another period), not as proof." % N, p9))
-    story.append(Spacer(1, 4))
+        "A <b>GREEN break</b> = a candle whose body crosses a round number going UP (opens below it, closes at or above it). A <b>RED break</b> = crosses a round number going DOWN. "
+        "After each break the tables below count, for candle <b>#1</b> (the very next candle), <b>#2</b>, <b>#3</b> ... how many times that candle had the <b>same colour</b> as the break candle. "
+        "<b>Normal rate</b> = how often an ordinary candle of that colour appears in the same pair (about 50%). "
+        "<b>If the same-colour % is close to the normal rate, the break changes nothing for that candle number.</b> Only a clearly higher % (green cell) would mean something.", p9))
+    if cells is None:
+        res_txt = "No row has %d or more breakouts - lower the minimum or use a longer period." % minn
+    elif good:
+        res_txt = "Candle numbers clearly above the normal rate (z >= 2, still to be verified): " + "; ".join(
+            "%s %s break #%d = %.1f%% (normal %.1f%%, %d breaks)" % (pairs.pretty(r["pair"]), "GREEN" if k == "g" else "RED", rec["n"], 100 * rec["p"],
+                                                                  100 * r["base"][1 if k == "g" else -1], rec["dec"]) for r, k, rec in good[:8])
+    else:
+        best = max(cells, key=lambda c: c[2]["z"])
+        res_txt = ("<b>RESULT: no candle number beats the normal rate clearly</b> (the highest is %s %s break, candle #%d: %.1f%% against a normal %.1f%%). "
+                   "So in this data a round-number break does NOT make any later candle more likely to follow the same colour." % (
+                       pairs.pretty(best[0]["pair"]), "GREEN" if best[1] == "g" else "RED", best[2]["n"], 100 * best[2]["p"], 100 * best[0]["base"][1 if best[1] == "g" else -1]))
+    story.append(Paragraph(res_txt, p9))
+    if st["mtg"]:
+        story.append(Paragraph(
+            "<b>About the MTG columns:</b> with MTG1 you get two tries (candle #n, and if that fails #n+1), so even a coin-flip wins about <b>75%</b>; with MTG2 about <b>87.5%</b>. "
+            "That is the 'luck level' printed in each MTG column header - judge MTG results against it, not against 50%.", p9))
+    story.append(Spacer(1, 3))
 
     # ---- summary matrices
     for key, lab, tc in (("g", "GREEN breaks - % of candle #n after the break that is GREEN (same colour)", GREEN),
                          ("r", "RED breaks - % of candle #n after the break that is RED (same colour)", RED)):
-        head = ["Pair", "Breaks"] + ["#%d" % n for n in range(1, N + 1)]
-        rows = [head]
+        rows = [["Pair", "Breaks", "Normal rate"] + ["#%d" % n for n in range(1, N + 1)]]
         st_ = [("BACKGROUND", (0, 0), (-1, 0), tc), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-               ("FONTSIZE", (0, 0), (-1, -1), 7.4), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+               ("FONTSIZE", (0, 0), (-1, -1), 7.6), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                ("GRID", (0, 0), (-1, -1), 0.4, LINE), ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6)]
         for i, r in enumerate(results):
-            row = [pairs.pretty(r["pair"]), r[key]["E"]]
+            row = [pairs.pretty(r["pair"]), r[key]["E"], "%.1f" % (100 * r["base"][1 if key == "g" else -1])]
             for rec in r[key]["rows"]:
                 if r[key]["E"] < minn or rec["dec"] < minn:
                     row.append("-")
@@ -305,44 +345,48 @@ def make_pdf(results, st):
                     row.append("%.1f" % (100 * rec["p"]))
                     c = zcol(rec["z"])
                     if c is not None:
-                        st_.append(("BACKGROUND", (2 + rec["n"] - 1, i + 1), (2 + rec["n"] - 1, i + 1), c))
+                        st_.append(("BACKGROUND", (3 + rec["n"] - 1, i + 1), (3 + rec["n"] - 1, i + 1), c))
             rows.append(row)
-        base_txt = ", ".join("%s %.1f" % (pairs.pretty(r["pair"]), 100 * r["base"][1 if key == "g" else -1]) for r in results[:12])
-        cw = [78, 44] + [38] * N
+        cw = [78, 44, 56] + [38] * N
         sc = min(1.0, (page[0] - 2 * M) / float(sum(cw)))
-        t = Table(rows, repeatRows=1, colWidths=[w_ * sc for w_ in cw])
+        t = Table(rows, repeatRows=1, colWidths=[w_ * sc for w_ in cw], hAlign="LEFT")
         t.setStyle(TableStyle(st_))
         story.append(Paragraph(lab, h2))
         story.append(t)
-        story.append(Paragraph("<i>Baselines (share of %s candles in that pair): %s%s</i>" % ("green" if key == "g" else "red", base_txt, " ..." if len(results) > 12 else ""), p9))
+    story.append(Paragraph("<i>Cell colour: green = clearly above the normal rate, red = clearly below, no colour = same as normal. "
+                           "With many pairs and candle numbers, about 1 cell in 20 turns green by luck alone - re-check a green cell on another period before trusting it.</i>", p9))
 
     # ---- one page per pair
     for r in results:
         story.append(PageBreak())
-        story.append(Paragraph("%s - M%d   (round-number step %g, %d digits; %d trading days)" % (pairs.pretty(r["pair"]), r["tf"], r["level"], r["digits"], r["days"]), h1))
+        story.append(Paragraph("%s - M%d   (round numbers every %g; %d days of data)" % (pairs.pretty(r["pair"]), r["tf"], r["level"], r["data_days"]), h1))
         for key, lab, tc in (("g", "GREEN break", GREEN), ("r", "RED break", RED)):
             E = r[key]["E"]
             b = r["base"][1 if key == "g" else -1]
-            head = ["Candle #", "Valid", "Same colour", "Opposite", "Doji", "Baseline", "z", "1st half same%", "2nd half same%"]
-            cw = [44, 44, 80, 80, 40, 50, 40, 70, 70]
+            head = ["Candle #\nafter break", "Same colour\nas break", "Opposite\ncolour", "Doji", "Normal rate", "Difference", "1st half\nsame %", "2nd half\nsame %"]
+            cw = [52, 84, 84, 36, 54, 54, 56, 56]
             for k in r["mtgs"]:
-                head.append("MTG%d win" % k)
-                cw.append(90)
+                head.append("MTG%d win\n(luck level %.1f%%)" % (k, 100 * luck(r["probs"][1 if key == "g" else -1], k)))
+                cw.append(100)
             rows = [head]
             stl = [("BACKGROUND", (0, 0), (-1, 0), tc), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                   ("FONTSIZE", (0, 0), (-1, -1), 7.6), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("GRID", (0, 0), (-1, -1), 0.4, LINE),
-                   ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6)]
+                   ("FONTSIZE", (0, 0), (-1, -1), 7.8), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                   ("GRID", (0, 0), (-1, -1), 0.4, LINE), ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6)]
             for i, rec in enumerate(r[key]["rows"]):
-                row = ["#%d" % rec["n"], rec["valid"], "%d (%s)" % (rec["same"], pct(rec["same"], rec["dec"])), "%d (%s)" % (rec["opp"], pct(rec["opp"], rec["dec"])),
-                       rec["doji"], "%.1f%%" % (100 * b), "%+.1f" % rec["z"], pct(*rec["h1"]), pct(*rec["h2"])]
-                for k in r["mtgs"]:
+                row = ["#%d" % rec["n"], "%d (%s)" % (rec["same"], pct(rec["same"], rec["dec"])), "%d (%s)" % (rec["opp"], pct(rec["opp"], rec["dec"])), rec["doji"],
+                       "%.1f%%" % (100 * b), "%+.1f" % (100 * (rec["p"] - b)) if rec["dec"] else "-", pct(*rec["h1"]), pct(*rec["h2"])]
+                for ci_, k in enumerate(r["mtgs"]):
                     w_, l_ = rec["m"][k]
                     row.append("%d/%d (%s)" % (w_, w_ + l_, pct(w_, w_ + l_)))
+                    L = luck(r["probs"][1 if key == "g" else -1], k)
+                    if w_ + l_ >= minn and E >= minn:
+                        zc = zcol(_z(w_ / float(w_ + l_), L, w_ + l_))
+                        if zc is not None:
+                            stl.append(("BACKGROUND", (8 + ci_, i + 1), (8 + ci_, i + 1), zc))
                 rows.append(row)
                 c = zcol(rec["z"])
                 if c is not None and E >= minn:
-                    stl.append(("BACKGROUND", (2, i + 1), (2, i + 1), c))
-                    stl.append(("BACKGROUND", (6, i + 1), (6, i + 1), c))
+                    stl.append(("BACKGROUND", (1, i + 1), (1, i + 1), c))
             sc = min(1.0, (page[0] - 2 * M) / float(sum(cw)))
             t = Table(rows, repeatRows=1, colWidths=[w_ * sc for w_ in cw], hAlign="LEFT")
             t.setStyle(TableStyle(stl))
@@ -357,22 +401,38 @@ def make_pdf(results, st):
 # ====================================================================== Telegram summary (Bengali)
 def summary_text(results, st):
     r0 = results[0]
-    cells = all_cells(results, st["minn"])
-    L = ["🎯 রাউন্ড নাম্বার ব্রেকআউট • %d মিনিট • %s (%s → %s) • %d পেয়ার" % (r0["tf"], period_label(r0["months"]), r0["first"], r0["last"], len(results)), ""]
-    pos = sorted([c for c in cells if c[2]["z"] > 0], key=lambda c: -c[2]["z"])[:8]
-    if pos:
-        L.append("🏆 ব্রেকের পর সেম রঙে যাওয়ার সবচেয়ে বেশি ঝোঁক (বেসলাইনের চেয়ে বেশি):")
-        for r, key, rec in pos:
-            b = r["base"][1 if key == "g" else -1]
-            L.append("%s %s • #%d ক্যান্ডেল সেম রঙ: %s (বেসলাইন %.1f%%, n=%d, z=%+.1f) • অর্ধ১ %s / অর্ধ২ %s" % (
-                "🟢" if key == "g" else "🔴", pairs.pretty(r["pair"]), rec["n"], pct(rec["same"], rec["dec"]), 100 * b, rec["dec"], rec["z"], pct(*rec["h1"]), pct(*rec["h2"])))
-    else:
-        L.append("ন্যূনতম %d ব্রেকআউটের মতো কোনো সেল পাওয়া যায়নি — ন্যূনতম সংখ্যা কমাও বা সময়কাল বাড়াও।" % st["minn"])
-    T = len(cells)
-    hit = sum(1 for c in cells if abs(c[2]["z"]) >= 2)
+    short = [pairs.pretty(r["pair"]) for r in results if r["data_days"] + 2 < r["req_days"]]
+    L = ["🎯 রাউন্ড নাম্বার ব্রেকআউট • %d মিনিট • %s → %s (%d দিনের ডেটা)" % (r0["tf"], r0["first"], r0["last"], r0["data_days"])]
+    if short:
+        L.append("ℹ️ তুমি %s চেয়েছিলে, কিন্তু ডাটাবেজে %s-এর ডেটা এতটুকুই আছে।" % (period_label(r0["months"]), ", ".join(short)))
     L.append("")
-    L.append("⚠️ মোট %d সেল পরীক্ষা হয়েছে। শুধু কপালে ~%d টায় |z|≥2 আসার কথা; এসেছে %d টায়। তাই সবুজ সেলকে চূড়ান্ত না ধরে 'ইঙ্গিত' ধরো — দুই অর্ধেই মিলছে কি না আর অন্য সময়কালে আবার চালিয়ে দেখো।" % (T, int(round(T * 0.0455)), hit))
-    L.append("পুরো টেবিল PDF/CSV-তে — প্রতি পেয়ারের আলাদা পাতা।")
+    if len(results) <= 3:
+        for r in results:
+            L.append("📊 %s — গ্রিন ব্রেক %d টা, রেড ব্রেক %d টা (এমনিতেই গ্রিন %.1f%%, রেড %.1f%%)" % (
+                pairs.pretty(r["pair"]), r["g"]["E"], r["r"]["E"], 100 * r["base"][1], 100 * r["base"][-1]))
+            L.append("ব্রেকের পর কত % ক্যান্ডেল সেম রঙে গেছে:")
+            for gr, rr in zip(r["g"]["rows"], r["r"]["rows"]):
+                L.append("  #%d → 🟢 গ্রিন-ব্রেকের পর গ্রিন %s  |  🔴 রেড-ব্রেকের পর রেড %s" % (gr["n"], pct(gr["same"], gr["dec"]), pct(rr["same"], rr["dec"])))
+            L.append("")
+    cells, good = verdict(results, st["minn"])
+    if cells is None:
+        L.append("ন্যূনতম %d ব্রেকআউটের মতো ডেটা নেই — ন্যূনতম সংখ্যা কমাও বা সময়কাল বাড়াও।" % st["minn"])
+    elif good:
+        L.append("🏆 বেসলাইনের চেয়ে স্পষ্ট বেশি (যাচাই করা দরকার):")
+        for r, key, rec in good[:8]:
+            L.append("%s %s • #%d ক্যান্ডেল সেম রঙ %s (এমনিতে %.1f%%, ব্রেক %d টা) • অর্ধ১ %s / অর্ধ২ %s" % (
+                "🟢" if key == "g" else "🔴", pairs.pretty(r["pair"]), rec["n"], pct(rec["same"], rec["dec"]), 100 * r["base"][1 if key == "g" else -1], rec["dec"], pct(*rec["h1"]), pct(*rec["h2"])))
+    else:
+        best = max(cells, key=lambda c: c[2]["z"])
+        L.append("✅ ফল: কোনো ক্যান্ডেল নম্বরই এমনিতের হারের (~৫০%%) চেয়ে স্পষ্ট বেশি না। সবচেয়ে বেশি: %s %s-ব্রেক #%d = %s (এমনিতে %.1f%%) — এটা কপালের ওঠানামার মধ্যেই। মানে এই ডেটায় রাউন্ড নাম্বার ব্রেকের পর কোনো ক্যান্ডেলের সেম রঙে যাওয়ার বাড়তি ঝোঁক নেই।" % (
+            pairs.pretty(best[0]["pair"]), "গ্রিন" if best[1] == "g" else "রেড", best[2]["n"], pct(best[2]["same"], best[2]["dec"]), 100 * best[0]["base"][1 if best[1] == "g" else -1]))
+    if st["mtg"]:
+        L.append("")
+        L.append("ℹ️ MTG1-এ দুইবার সুযোগ, তাই কপালেই ~৭৫% জেতা যায় (MTG2-তে ~৮৭.৫%)। MTG-র উইন রেট ৫০% নয়, এই 'কপালের হারের' সাথে তুলনা করতে হবে — PDF-এর MTG কলামের মাথায় ওই হার লেখা আছে।")
+    if cells:
+        T = len(cells)
+        L.append("")
+        L.append("⚠️ মোট %d ঘর পরীক্ষা হয়েছে; শুধু কপালে ~%d টা ঘর স্পষ্ট বেশি/কম দেখায়। সবুজ ঘর পেলে অন্য সময়কালে আবার চালিয়ে মিলিয়ে নিও।" % (T, int(round(T * 0.0455))))
     return "\n".join(L)
 
 
