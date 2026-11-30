@@ -55,6 +55,8 @@ mtgshift = _opt("mtgshift")      # /mtgshift (own file: forwarded day list, firs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bugbot")
+logging.getLogger("httpx").setLevel(logging.WARNING)       # httpx INFO lines contain the full bot token
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ALLOWED = {int(x) for x in os.environ.get("ALLOWED_USER_IDS", "").replace(" ", "").split(",") if x}
@@ -112,15 +114,36 @@ async def deny(update):
     await update.effective_message.reply_text("এই বট ব্যক্তিগত। তোমার Telegram ID: %s (ALLOWED_USER_IDS-এ বসাও)" % uid)
 
 
+_SEND_GAP = 1.1                  # Telegram allows about 1 message per second into one chat
+_send_lock = asyncio.Lock()
+_send_last = {}
+
+
 async def send(chat, text, **kw):
-    for _ in range(3):
+    for _ in range(4):
         try:
-            return await APP.bot.send_message(chat, text, **kw)
+            async with _send_lock:      # paced: never faster than one message per _SEND_GAP seconds per chat
+                wait = _send_last.get(chat, 0.0) + _SEND_GAP - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                try:
+                    return await APP.bot.send_message(chat, text, **kw)
+                finally:
+                    _send_last[chat] = time.monotonic()
         except RetryAfter as e:
             await asyncio.sleep(float(e.retry_after) + 1)
         except Exception:  # noqa
             log.exception("send failed")
             return None
+
+
+async def on_error(update, ctx):
+    """Global error handler: Telegram flood control (RetryAfter) is just logged short, other errors get a traceback."""
+    err = ctx.error
+    if isinstance(err, RetryAfter):
+        log.warning("Telegram flood control: retry in %s s", err.retry_after)
+        return
+    log.error("unhandled error", exc_info=err)
 
 
 def chunks(text, n=3900):
@@ -1309,7 +1332,11 @@ async def e8_job(chat_id, prog, st):
     async def progress(t):
         try:
             await prog.edit_text(t)
+        except RetryAfter:
+            pass                        # skip this progress update, the flood limit is busy with the real messages
         except BadRequest:
+            pass
+        except Exception:  # noqa
             pass
     _miss = data_missing(st["pairs"])
     if _miss:
@@ -1347,7 +1374,7 @@ async def e8_job(chat_id, prog, st):
                     missing.append(pairs.pretty(pair))
                 else:
                     for t in texts:             # send this pair NOW, don't wait for the others
-                        await APP.bot.send_message(chat_id, t)
+                        await send(chat_id, t)
                     sent_any = True
                 await progress("⏳ ইঞ্জিন ৮: %d/%d পেয়ার শেষ" % (i + 1, total))
     except Exception as e:  # noqa
@@ -2677,6 +2704,7 @@ def serve():
 def main():
     threading.Thread(target=serve, daemon=True).start()
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app.add_error_handler(on_error)
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("live", cmd_live))
     app.add_handler(CommandHandler("status", cmd_status))

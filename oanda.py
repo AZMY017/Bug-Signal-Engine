@@ -79,6 +79,9 @@ async def _get(pair, params):
 
 async def fetch_dirs(pair, from_ts, to_ts):
     """Completed M1 candles in [from_ts, to_ts) -> (ts int64 array, direction int8: +1 green, -1 red, 0 doji)."""
+    to_ts = min(int(to_ts), int(time.time()) - 2)     # OANDA answers HTTP 400 when "to" is in the future
+    if int(from_ts) >= to_ts:
+        return np.array([], np.int64), np.array([], np.int8)
     data = await _get(pair, {"granularity": "M1", "price": "M", "from": _iso(from_ts), "to": _iso(to_ts)})
     ts, d = [], []
     for c in data.get("candles", []):
@@ -94,6 +97,9 @@ async def fetch_dirs(pair, from_ts, to_ts):
 async def fetch_oc(pair, from_ts, to_ts):
     """Completed M1 candles in [from_ts, to_ts) -> (ts int64, open float64, close float64). Needed by the Signal Radar,
     because 3/5/... minute candles are built from the one-minute ones (same way as in the backtest)."""
+    to_ts = min(int(to_ts), int(time.time()) - 2)     # OANDA answers HTTP 400 when "to" is in the future
+    if int(from_ts) >= to_ts:
+        return np.array([], np.int64), np.array([], np.float64)
     data = await _get(pair, {"granularity": "M1", "price": "M", "from": _iso(from_ts), "to": _iso(to_ts)})
     ts, o, c = [], [], []
     for cd in data.get("candles", []):
