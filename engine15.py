@@ -1264,7 +1264,7 @@ D = {}                             # injected by register(): send, allowed, deny
 # wait: False | "tf" | "months" | "minsig" | "nloss" | "dates"
 # days: "y" (yesterday) | "t" (today) | "custom" (E["dates"] = list of ISO dates)
 E = dict(mkt="real", tf=1, months=4, mtg=[1], minn=2, minsig=3, pairs=[], page="main", wait=False, wait_at=0.0,
-         days="y", dates=[], show_list=True, all_msgs=False, csv=True, running=False, stop=False)
+         days="y", dates=[], show_list=True, all_msgs=False, csv=True, diag=False, running=False, stop=False)
 
 
 # ---------------------------------------------------------------- small helpers (copied from bot.py / otctest.py, so nothing is imported from them)
@@ -1541,6 +1541,7 @@ def compute_pair(pair, dates, st, data=None):
     tf, minn = st["tf"], st["minn"]
     days_n = engine3.period_days(st["months"])
     out = dict(pair=pair, lists={}, sigs=[], no_data=[], partial=[], missing=0)
+    dg = out["diag"] = dict(back=[], test=[], nd=[]) if st.get("diag") else None      # 🩺 reason report data (only when the button is ticked)
     lo_all = day_ts(dates[0]) - (days_n + 10) * 86400
     hi_all = day_ts(dates[-1]) + 86400 + 2 * 3600                  # 2 more hours: MTG steps of the last candles
     ts, o, c = data if data is not None else source.load_oc(pair, lo_all, hi_all)
@@ -1611,6 +1612,10 @@ def compute_pair(pair, dates, st, data=None):
                         rows.append(dict(minute=int(j) * tf, n=nn, sig=int(sg[q]), win=int(wn[q]), loss=int(sg[q] - wn[q]), doji=int(dj_n[q]),
                                          missing=0, signals=[]))
                 sides[side] = dict(lo=(min(r_["n"] for r_ in rows) if rows else None), rows=rows)
+                if dg is not None:
+                    dg["back"].append(dict(date=d, pair=pair, k=k, side=side, J=int(len(b2b)), below=int((b2b < minn).sum()),
+                                           nvals=[int(v) for v in b2b.tolist()], ndays=int(len(days_abs)),
+                                           rows=[(r_["minute"], r_["n"], r_["sig"], r_["win"]) for r_ in rows]))
             per_k[k] = sides
         days_rel = days_abs + d0 - d0_w
         res = dict(pair=pair, tf=tf, months=st["months"], d0=d0_w, days=days_rel, ks=ks, n_loss=None, scope="day", atleast=False, per=per_k)
@@ -1631,6 +1636,10 @@ def compute_pair(pair, dates, st, data=None):
         row = (day_ts(d) + OFF) // 86400 - d0
         if row < 0 or row >= nd or not val[row].any():
             out["no_data"].append(d)
+            if dg is not None:
+                for r in rs:
+                    dg["test"].append(dict(date=d, pair=pair, side=r["side"], minute=r["minute"], mtg=r["mtg"], n=r["n"], bt_sig=r["sig"], bt_win=r["win"],
+                                           maxrun=None, fired=0, win=0, loss=0, status="NO_DATA"))
             continue
         i_last = int(np.searchsorted(lt_day, (day_ts(d) + OFF) // 86400, "right")) - 1
         last_loc = int(lt[i_last])
@@ -1642,6 +1651,7 @@ def compute_pair(pair, dates, st, data=None):
             res_, lvl, dj = cell["e"][row, jj], cell["lvl"][row, jj], cell["dj"][row, jj]
             streak, loss_h = 0, []
             nn = r["n"]                                             # this slot's own (auto) loss count
+            n_before, mx, miss_before = len(out["sigs"]), 0, out["missing"]
             for j, h in enumerate(hours):
                 v = int(res_[j])
                 due = streak == nn
@@ -1655,9 +1665,17 @@ def compute_pair(pair, dates, st, data=None):
                                             loss_hours=list(loss_h)))
                 if v == -1:
                     streak += 1
+                    mx = max(mx, streak)
                     loss_h.append(h)
                 else:
                     streak, loss_h = 0, []
+            if dg is not None:
+                new = out["sigs"][n_before:]
+                w_ = sum(1 for x in new if x["res"] == 1)
+                dg["test"].append(dict(date=d, pair=pair, side=r["side"], minute=r["minute"], mtg=r["mtg"], n=nn, bt_sig=r["sig"], bt_win=r["win"],
+                                       maxrun=mx, fired=len(new), win=w_, loss=len(new) - w_, endstreak=streak,
+                                       missing=out["missing"] - miss_before,
+                                       status=("FIRED" if new else ("RUN_SHORT" if mx < nn else "RUN_NO_NEXT"))))
     return out
 
 
@@ -1881,7 +1899,7 @@ def e15_text():
         "📉 ব্যাক-টু-ব্যাক লস: <b>অটো</b> (সর্বনিম্ন <b>%d</b> লস থেকে; প্রতিটা স্লট নিজের লস সংখ্যায়)" % E["minn"],
         "🔢 ন্যূনতম সিগন্যাল: <b>%d</b>" % E["minsig"],
         "💬 মেসেজ: <b>%s</b>" % ("সব সিগন্যাল + রেজাল্ট (লাইভের মতো)" if E["all_msgs"] else "শুধু সারাংশ"),
-        "📎 সাথে পাঠাবে: <b>%s</b>" % h(files),
+        "📎 সাথে পাঠাবে: <b>%s</b>" % h(files + (" + কারণ রিপোর্ট" if E["diag"] else "")),
         "💱 পেয়ার: <b>%s</b>" % h(ps),
         "%s",
         "🌍 <b>মার্কেট সেটিং</b>",
@@ -1926,8 +1944,204 @@ def e15_kb():
         + [Btn(_tick(E["minsig"] not in MINSIG_PRESETS, "✏️ সি. ≥%d" % E["minsig"] if E["minsig"] not in MINSIG_PRESETS else "✏️"), callback_data="e15:ms:custom")],
         [Btn(_tick(E["show_list"], "📋 তালিকা পাঠাও"), callback_data="e15:sl:0"), Btn(_tick(E["all_msgs"], "📨 সব মেসেজ"), callback_data="e15:am:0"),
          Btn(_tick(E["csv"], "📊 CSV"), callback_data="e15:csv:0")],
+        [Btn(_tick(E["diag"], "🩺 কারণ রিপোর্ট"), callback_data="e15:dg:0")],
         [Btn("💱 পেয়ার (%d)" % len(E["pairs"]), callback_data="e15:pg:pairs")],
         [Btn("⏹ বন্ধ করো", callback_data="e15:stop:0") if E["running"] else Btn("▶️ চালাও", callback_data="e15:run:0")]])
+
+
+# ---------------------------------------------------------------- 4b) 🩺 reason report (text + CSV, built from the data compute_pair collected)
+BACK_WHY = {"N_LOW": "N below the minimum loss count (slot not a candidate)",
+            "SIG_LOW": "fewer back-test signals than the minimum",
+            "NOT_100": "back-test win ratio below 100%",
+            "LISTED": "on the radar list",
+            "QUAL_LOWER_MTG": "qualified, but a lower MTG level of the same minute/side is already listed"}
+TEST_WHY = {"FIRED": "signal fired on the test day",
+            "RUN_SHORT": "no signal: the loss run on the test day never reached the slot's own N",
+            "RUN_NO_NEXT": "no signal: the run reached N but there was no next trade (end of day) or the next candle was missing",
+            "NO_DATA": "no signal: no candles stored for the test day"}
+
+
+def _med(v):
+    v = sorted(v)
+    return (v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2.0) if v else 0
+
+
+def make_diag(results, st, dates, info, slots, sigs):
+    """-> (txt bytes, csv bytes). The txt explains the rules, the funnel (where the slots dropped out), the test-day behaviour of the listed slots,
+    data health and plain-language observations, so a person (or an AI) can see WHY there were no / few / many signals."""
+    ks, minn, minsig, tf = sorted(st["mtg"]), st["minn"], st["minsig"], st["tf"]
+    back = [b for r in results for b in (r.get("diag") or {}).get("back", [])]
+    test = [t for r in results for t in (r.get("diag") or {}).get("test", [])]
+    tkey = {(t["date"], t["pair"], t["side"], t["minute"], t["mtg"]): t for t in test}
+    L = []
+    A = L.append
+    A("ENGINE 15 — REASON REPORT (why so few / so many / no signals)")
+    A("=" * 64)
+    A("Test day(s): %s | time frame: %d min | back-test period: %s | MTG: %s | min loss N: %d | min signals: %d | pairs: %d | market: %s" % (
+        dates_label(dates), tf, months_label(st["months"]), _mtg_join(st), minn, minsig, len(st["pairs"]),
+        "OTC (24h entries)" if any(pairs.is_otc(p) for p in st["pairs"]) else "real (entries 12:00-23:59 BDT)"))
+    A("")
+    A("1) HOW ENGINE 15 DECIDES (rules, so a reader can judge the numbers)")
+    A("-" * 64)
+    A("- For every test day D the radar list is built ONLY from candles before D (no peeking at D).")
+    A("- Slot = (pair, minute-of-hour, colour). It is traded every hour of the entry window; win = the candle goes the slot's colour")
+    A("  (MTG k = k more candles may win it; doji counts as a win in the signal counting, as a skip when N is measured).")
+    A("- N of a slot = its LONGEST run of back-to-back losses inside one day over the back-test period. Slots with N < %d are dropped." % minn)
+    A("- Signal rule: on a day, after EXACTLY N losses in a row at that slot, the NEXT hour's trade is the signal (the run restarts every day).")
+    A("- A slot goes on the list only if it has >= %d back-test signals and ALL of them won (100%%)." % minsig)
+    A("  Because N is the longest run ever seen, a signal after exactly N losses cannot lose inside the back-test: the 100% is built in.")
+    A("  The only real test is the test day: did the slot's loss run reach its N again, and did the next trade win?")
+    A("- Longer back-test period => longer worst runs => bigger N => the test day rarely reaches N => FEWER signals.")
+    A("  Shorter period => smaller N, but the 100% could be luck (small sample) => MORE signals, weaker proof.")
+    A("")
+    # ---- funnel per test day and MTG
+    A("2) FUNNEL — where the slots dropped out (per test day, per MTG level)")
+    A("-" * 64)
+    A("slots = pairs x %d minutes x 2 colours. Each MTG level is counted separately; a minute/colour that qualifies at several MTG levels is listed once (lowest MTG)." % (60 // tf))
+    funnel_rows = []
+    for d in dates:
+        A("")
+        A("Test day %s   (list built from the days before it; radar slots in the list: %d)" % (d.strftime("%Y-%m-%d"), slots.get(d, 0)))
+        for k in ks:
+            bb = [b for b in back if b["date"] == d and b["k"] == k]
+            if not bb:
+                A("  %s: no back-test data for this day (list could not be built)" % MTG_LB[k])
+                continue
+            tot = sum(b["J"] for b in bb)
+            below = sum(b["below"] for b in bb)
+            rows = [x for b in bb for x in b["rows"]]
+            low = sum(1 for x in rows if x[2] < minsig)
+            n100 = sum(1 for x in rows if x[2] >= minsig and x[3] < x[2])
+            qual = sum(1 for x in rows if x[2] >= minsig and x[3] == x[2])
+            funnel_rows.append((d, k, tot, below, len(rows), low, n100, qual))
+            A("  %-7s total slots %d -> N<%d dropped %d -> candidates %d -> signals<%d dropped %d -> win%%<100 dropped %d -> qualified %d" % (
+                MTG_LB[k], tot, minn, below, len(rows), minsig, low, n100, qual))
+        tt = [t for t in test if t["date"] == d]
+        if tt:
+            fired = [t for t in tt if t["status"] == "FIRED"]
+            A("  Test-day behaviour of the %d listed slots: fired %d | loss run never reached N %d | reached N but no next trade %d | no test-day candles %d" % (
+                len(tt), len(fired), sum(1 for t in tt if t["status"] == "RUN_SHORT"), sum(1 for t in tt if t["status"] == "RUN_NO_NEXT"),
+                sum(1 for t in tt if t["status"] == "NO_DATA")))
+            sg = [x for x in sigs if x["date"] == d]
+            A("  Signals that day: %d (win %d / loss %d)" % (len(sg), sum(1 for x in sg if x["res"] == 1), sum(1 for x in sg if x["res"] == -1)))
+    A("")
+    # ---- N distribution
+    A("3) N DISTRIBUTION (longest one-day loss run per slot, all pairs; last test day's back-test)")
+    A("-" * 64)
+    last = dates[-1]
+    for k in ks:
+        vals = [v for b in back if b["date"] == last and b["k"] == k for v in b["nvals"]]
+        if not vals:
+            continue
+        cnt = {}
+        for v in vals:
+            cnt[v] = cnt.get(v, 0) + 1
+        A("  %-7s median N %.1f | max N %d | slots by N: %s" % (MTG_LB[k], _med(vals), max(vals), "  ".join("N=%d:%d" % (n_, cnt[n_]) for n_ in sorted(cnt))))
+    nd_ = sorted({b["ndays"] for b in back})
+    if nd_:
+        A("  Back-test days actually used per list: %s (asked: %d)" % (", ".join(str(x) for x in nd_[:8]), engine3.period_days(st["months"])))
+    A("")
+    # ---- test-day gap
+    A("4) LISTED SLOTS ON THE TEST DAY (how close did they come?)")
+    A("-" * 64)
+    ran = [t for t in test if t["maxrun"] is not None]
+    if ran:
+        short = [t for t in ran if t["status"] == "RUN_SHORT"]
+        gap = {}
+        for t in short:
+            g = t["n"] - t["maxrun"]
+            gap[min(g, 5)] = gap.get(min(g, 5), 0) + 1
+        A("  listed slots with test-day candles: %d | average own N: %.1f | average longest loss run on the test day: %.1f" % (
+            len(ran), sum(t["n"] for t in ran) / len(ran), sum(t["maxrun"] for t in ran) / len(ran)))
+        A("  slots that fell short of N by: %s" % ("  ".join("%s loss%s short:%d" % ((str(g_) if g_ < 5 else "5+"), "" if g_ == 1 else "es", gap[g_]) for g_ in sorted(gap)) or "—"))
+    else:
+        A("  no listed slot was replayed (empty list or no test-day candles).")
+    A("")
+    # ---- per pair
+    A("5) PER PAIR")
+    A("-" * 64)
+    A("  %-12s %7s %7s %7s %5s %5s" % ("pair", "listed", "fired", "signals", "win", "loss"))
+    for r in results:
+        tt = [t for t in test if t["pair"] == r["pair"]]
+        sg = [x for x in sigs if x["pair"] == r["pair"]]
+        A("  %-12s %7d %7d %7d %5d %5d" % (pairs.pretty(r["pair"]), len(tt), sum(1 for t in tt if t["status"] == "FIRED"), len(sg),
+                                           sum(1 for x in sg if x["res"] == 1), sum(1 for x in sg if x["res"] == -1)))
+    A("")
+    # ---- data health
+    A("6) DATA HEALTH")
+    A("-" * 64)
+    A("  no list could be built (not enough earlier candles): %d pair/day" % len(info["nolist"]))
+    A("  test-day candles missing: %d pair/day | incomplete day (data ends before 23:00): %d pair/day | signals lost to missing candles: %d" % (
+        len(info["no_data"]), len(info["partial"]), info["missing"]))
+    A("")
+    # ---- observations
+    A("7) OBSERVATIONS (generated from the numbers above)")
+    A("-" * 64)
+    obs = []
+    listed_total = sum(slots.get(d, 0) for d in dates)
+    n_sig = len(sigs)
+    if not funnel_rows:
+        obs.append("No list could be built at all: the earlier candles are missing or too few (see section 6).")
+    elif listed_total == 0:
+        tot = sum(f[2] for f in funnel_rows)
+        steps = [("slot N below the minimum (%d)" % minn, sum(f[3] for f in funnel_rows)), ("fewer than %d back-test signals" % minsig, sum(f[5] for f in funnel_rows)),
+                 ("back-test win ratio below 100%", sum(f[6] for f in funnel_rows))]
+        top = max(steps, key=lambda x: x[1])
+        obs.append("The list is EMPTY. Biggest drop: %s (%d of %d slot-checks). Slots with a big enough N (candidates): %d." % (top[0], top[1], tot, sum(f[4] for f in funnel_rows)))
+    else:
+        short_n = sum(1 for t in test if t["status"] == "RUN_SHORT")
+        if n_sig == 0:
+            obs.append("The list had %d slot(s) but NOTHING fired on the test day: %d of %d replayed slots never reached their own N loss run." % (
+                listed_total, short_n, len(ran)))
+            if ran:
+                obs.append("Average own N is %.1f while the average longest run on the test day is only %.1f." % (
+                    sum(t["n"] for t in ran) / len(ran), sum(t["maxrun"] for t in ran) / len(ran)))
+        else:
+            obs.append("%d signal(s) from %d listed slot(s) (%.2f per listed slot). Win %d / loss %d." % (
+                n_sig, listed_total, n_sig / float(listed_total), sum(1 for x in sigs if x["res"] == 1), sum(1 for x in sigs if x["res"] == -1)))
+        meds = [_med([v for b in back if b["date"] == last and b["k"] == k for v in b["nvals"]]) for k in ks]
+        if meds and max(meds) >= 5:
+            obs.append("Median N is high (%.1f). The period (%s) is long, so worst runs are long and a slot needs that many losses in ONE day again. A shorter period lowers N and gives more signals, but the 100%% proof becomes weaker." % (max(meds), months_label(st["months"])))
+        if minsig >= 5 and funnel_rows and sum(f[5] for f in funnel_rows) > sum(f[7] for f in funnel_rows):
+            obs.append("Many candidates are dropped for having fewer than %d back-test signals. Lowering the minimum signals gives more slots (and more luck-driven ones)." % minsig)
+    if n_sig:
+        obs.append("Reminder: the back-test 100% is built in (N = longest run). Judge only by the test-day result. Compare with the coin-flip baseline: non-MTG 50%, MTG1 75%, MTG2 87.5%.")
+    if info["no_data"] or info["partial"] or info["nolist"]:
+        obs.append("Data problems exist (section 6); they can remove signals without any strategy reason.")
+    for o in obs:
+        A("  * " + o)
+    A("")
+    A("8) STATUS LEGEND (used in the CSV)")
+    A("-" * 64)
+    for k_, v_ in list(BACK_WHY.items()) + list(TEST_WHY.items()):
+        A("  %-15s %s" % (k_, v_))
+    A("")
+    A("QUESTION TEMPLATE FOR AN AI: \"Here is an Engine 15 reason report. Explain in simple words why there were so few / no / too many signals, which setting")
+    A("(period, time frame, MTG, minimum N, minimum signals) most likely caused it, and what to change to get more or fewer signals.\"")
+    txt = "\n".join(L).encode("utf-8")
+    # ---- CSV
+    bio = io.StringIO()
+    w = csv.writer(bio)
+    w.writerow(["test_date", "pair", "mtg", "side", "minute", "own_N", "backtest_signals", "backtest_wins", "backtest_status", "test_max_loss_run",
+                "test_signals", "test_wins", "test_losses", "test_status"])
+    listed_keys = set()
+    for b in sorted(back, key=lambda x: (x["date"], x["k"], x["pair"], x["side"])):
+        for minute, n_, sg_, wn_ in sorted(b["rows"]):
+            key = (b["date"], b["pair"], b["side"], minute)
+            if sg_ < minsig:
+                why = "SIG_LOW"
+            elif wn_ < sg_:
+                why = "NOT_100"
+            elif key in listed_keys:
+                why = "QUAL_LOWER_MTG"
+            else:
+                why = "LISTED"
+                listed_keys.add(key)
+            t = tkey.get((b["date"], b["pair"], b["side"], minute, b["k"])) if why == "LISTED" else None
+            w.writerow([b["date"].isoformat(), pairs.pretty(b["pair"]), MTG_LB[b["k"]], "UP" if b["side"] == "G" else "DOWN", ":%02d" % minute, n_, sg_, wn_, why,
+                        "" if not t or t["maxrun"] is None else t["maxrun"], "" if not t else t["fired"], "" if not t else t["win"], "" if not t else t["loss"],
+                        "" if not t else t["status"]])
+    return txt, bio.getvalue().encode("utf-8-sig")
 
 
 # ---------------------------------------------------------------- 5) the job
@@ -2003,6 +2217,17 @@ async def _job(chat_id, st, dates):
                 await D["bot"]().send_document(chat_id, bio, caption="প্রতিটা সিগন্যালের তারিখ, সময় ও রেজাল্ট")
             except Exception:  # noqa
                 log.exception("engine15 csv failed")
+        if st.get("diag"):                                          # 🩺 reason report (ticked on the button panel)
+            try:
+                dtxt, dcsv = await asyncio.to_thread(make_diag, results, st, dates, info, slots, sigs)
+                stamp = dt.datetime.now(BDT).strftime("%Y%m%d_%H%M")
+                b1, b2 = io.BytesIO(dtxt), io.BytesIO(dcsv)
+                b1.name, b2.name = "engine15_reason_report_%s.txt" % stamp, "engine15_reason_slots_%s.csv" % stamp
+                await D["bot"]().send_document(chat_id, b1, caption="🩺 কারণ রিপোর্ট — কেন সিগন্যাল কম/বেশি/নেই (এই ফাইলটা যেকোনো AI-কে দিলে ব্যাখ্যা করে দেবে)")
+                await D["bot"]().send_document(chat_id, b2, caption="🩺 প্রতিটা স্লটের কারণ (CSV)")
+            except Exception:  # noqa
+                log.exception("engine15 reason report failed")
+                await send(chat_id, "⚠️ কারণ রিপোর্ট বানাতে সমস্যা হয়েছে (বাকি রিপোর্ট ঠিক আছে)।")
         if prog:
             try:
                 await prog.delete()
@@ -2164,6 +2389,8 @@ async def on_cb(update, ctx):
         E["all_msgs"] = not E["all_msgs"]
     elif key == "csv":
         E["csv"] = not E["csv"]
+    elif key == "dg":
+        E["diag"] = not E["diag"]
     elif key == "tp":
         E["pairs"] = [p for p in E["pairs"] if p != val] if val in E["pairs"] else E["pairs"] + [val]
     elif key == "pall":
