@@ -1989,8 +1989,13 @@ async def _job(chat_id, st, dates):
                 t[0 if s["res"] == 1 else 1] += 1
                 await send(chat_id, fmt_result(s, t))
                 await asyncio.sleep(1.1)
-        for t in summary_texts(sigs, info, st, dates, slots):
-            await send(chat_id, t, parse_mode="HTML")
+        texts = summary_texts(sigs, info, st, dates, slots)
+        has_otc = any(pairs.is_otc(s["pair"]) for s in sigs)
+        if has_otc:
+            LAST[chat_id] = dict(sigs=sigs, st=st)                  # kept (memory only) for the "OTC বাগ চেকার" button below
+        for i_, t in enumerate(texts):
+            kb_chk = CHECK_KB if (has_otc and i_ == len(texts) - 1) else None
+            await send(chat_id, t, parse_mode="HTML", **({"reply_markup": kb_chk} if kb_chk else {}))
         if sigs and st["csv"]:
             bio = io.BytesIO(make_csv(sigs))
             bio.name = "engine15_%s.csv" % dt.datetime.now(BDT).strftime("%Y%m%d_%H%M")
@@ -2008,6 +2013,57 @@ async def _job(chat_id, st, dates):
         await send(chat_id, "❌ ইঞ্জিন ১৫ হয়নি: %s" % e)
     finally:
         E["running"] = False
+
+
+# ---------------------------------------------------------------- 5b) hand the result over to /bugotcchecker (payout check)
+LAST = {}                                                          # chat_id -> dict(sigs, st) of the last finished OTC run (memory only)
+CHECK_KB = Markup([[Btn("🔍 OTC বাগ চেকারে চেক করো", callback_data="e15:chk:0")]])
+
+
+def checker_pd(sigs, st):
+    """Engine 15 signals -> the SAME structure that bugotc.parse_days() builds from a forwarded day list
+    (segs = [[date, [items]], ...]; item = dict(tf, pair, E = minute of day BDT, side BUY|PUT, key)). Real-market pairs are skipped (payout exists for OTC only)."""
+    segs, seen, sk_pair = [], set(), 0
+    for s in sorted(sigs, key=lambda x: (x["date"], x["hour"], x["minute"], x["pair"])):
+        if not pairs.is_otc(s["pair"]):
+            sk_pair += 1
+            continue
+        side = "BUY" if s["side"] == "G" else "PUT"
+        key = (st["tf"], s["pair"], s["hour"] * 60 + s["minute"], side)
+        if (s["date"], key) in seen:
+            continue
+        seen.add((s["date"], key))
+        if not segs or segs[-1][0] != s["date"]:
+            segs.append([s["date"], []])
+        segs[-1][1].append(dict(tf=st["tf"], pair=s["pair"], E=key[2], side=side, key=key))
+    return dict(segs=segs, skipped_pair=sk_pair, skipped_side=0)
+
+
+async def _to_checker(q):
+    """'OTC বাগ চেকারে চেক করো' button: puts this run's signals into /bugotcchecker exactly like forwarded lists, then shows its own
+    settings panel (MTG / payout % / view buttons) and its '✅ শেষ — হিসাব করো' button. bugotc.py itself is not changed."""
+    chat_id = q.message.chat_id
+    last = LAST.get(chat_id)
+    if not last:
+        return await q.answer("আগে ইঞ্জিন ১৫ চালাও (OTC মার্কেটে)। বট রিস্টার্ট হলে আবার চালাতে হবে।", show_alert=True)
+    try:
+        import bugotc
+        if not bugotc.D:
+            raise RuntimeError("bugotc চালু নেই")
+    except Exception:  # noqa
+        return await q.answer("বাগ OTC চেকার (bugotc.py) এই বটে নেই।", show_alert=True)
+    pd = checker_pd(last["sigs"], last["st"])
+    n_items = sum(len(it) for _d, it in pd["segs"])
+    if not n_items:
+        return await q.answer("চেক করার মতো OTC সিগন্যাল নেই।", show_alert=True)
+    await q.answer()
+    S = bugotc.S
+    S["armed"], S["armed_at"], S["wait"] = True, time.time(), False
+    S["buf"] = [pd]                                                # only this run's signals are waiting to be checked
+    S["gen"] += 1
+    S["mtg"] = min(3, max(last["st"].get("mtg") or [1]))            # starts at the MTG level of this run (changeable on the panel)
+    await D["send"](chat_id, bugotc.text_main(), reply_markup=bugotc.kb_main(), parse_mode="HTML")
+    await bugotc._show_prompt(S["gen"], chat_id)                   # the usual "জমা হয়েছে ... ✅ হ্যাঁ, শেষ — হিসাব করো" message
 
 
 # ---------------------------------------------------------------- 6) Telegram glue
@@ -2041,6 +2097,8 @@ async def on_cb(update, ctx):
             return await q.answer("কিছু চলছে না")
         E["stop"] = True
         return await q.answer("বন্ধ করছি…")
+    if key == "chk":
+        return await _to_checker(q)
     if key == "run":
         if E["running"]:
             return await q.answer("একটা টেস্ট চলছে। শেষ হলে চাপো।", show_alert=True)
