@@ -1,4 +1,4 @@
-"""Engine 15 — copy of Engine 15 (fully independent file: own state, own buttons e15:, own job; nothing imported from any other engine).\nSame as Engine 15 EXCEPT the minute selection: every minute whose longest loss run equals the chosen N is used (Engine 15 / 12 use only the LOWEST-B2B minutes). Only the chosen MTG levels are computed, loss streaks use numpy, and DB loads run ahead of the CPU part.\n\nEngine 12 text: automatic back-test + replay test in ONE command (own file; every other engine and /otctest stay untouched).
+"""Engine 15 — AUTO back-to-back loss (fully independent file: own state, own buttons e15:, own job; nothing imported from any other engine).\nThere is NO N to choose any more: every minute / colour / MTG uses its OWN N = its longest one-day back-to-back loss run (a minute whose longest run is 3 -> signal after exactly 3 losses; 4 -> after exactly 4; ...). Minutes with N below the chosen minimum (default 2, ✏️ custom) are skipped. The back-test and the replay therefore send each slot after ITS OWN number of losses. Only the chosen MTG levels are computed, loss streaks use numpy, and DB loads run ahead of the CPU part.\n\nEngine 12 text: automatic back-test + replay test in ONE command (own file; every other engine and /otctest stay untouched).
 
 What it replaces by hand: /engine11 (build the 100%-win minute list) -> copy the list -> /otctest (paste it, pick a day, get the replay result).
 
@@ -1255,7 +1255,7 @@ WAIT_SECS = 900                    # a ✏️ prompt that nobody answers expires
 UP, DOWN = "UP (Call) 📈", "DOWN (Put) 📉"
 SUP = {1: "¹", 2: "²", 3: "³"}
 MTG_LB = {0: "নন-MTG", 1: "MTG1", 2: "MTG2", 3: "MTG3"}
-MODE_LB = {"exact": "ঠিক N", "atleast": "N বা বেশি"}
+MINN_PRESETS = (2, 3, 4)
 TF_PRESETS = (1, 3, 5)
 MONTH_PRESETS = (3, 5, 6)
 MINSIG_PRESETS = (1, 3, 5)
@@ -1263,7 +1263,7 @@ D = {}                             # injected by register(): send, allowed, deny
 
 # wait: False | "tf" | "months" | "minsig" | "nloss" | "dates"
 # days: "y" (yesterday) | "t" (today) | "custom" (E["dates"] = list of ISO dates)
-E = dict(mkt="real", tf=1, months=4, mtg=[1], n=3, mode="exact", minsig=3, pairs=[], page="main", wait=False, wait_at=0.0,
+E = dict(mkt="real", tf=1, months=4, mtg=[1], minn=2, minsig=3, pairs=[], page="main", wait=False, wait_at=0.0,
          days="y", dates=[], show_list=True, all_msgs=False, csv=True, running=False, stop=False)
 
 
@@ -1401,13 +1401,13 @@ def rules_from(res, minsig):
             for r in res["per"][k][side]["rows"]:
                 if r["sig"] >= minsig and r["win"] == r["sig"]:
                     best.setdefault((r["minute"], side), dict(
-                        pair=res["pair"], minute=r["minute"], side=side, mtg=k, tf=res["tf"], n=res["n_loss"],
-                        atleast=bool(res["atleast"]), sig=r["sig"], win=r["win"], doji=r["doji"]))
+                        pair=res["pair"], minute=r["minute"], side=side, mtg=k, tf=res["tf"], n=r["n"],
+                        atleast=False, sig=r["sig"], win=r["win"], doji=r["doji"]))
     return sorted(best.values(), key=lambda x: (x["side"] != "G", x["minute"]))
 
 
 def _mins(rs, multi):
-    return " ".join(":%02d%s" % (x["minute"], ("·M%d" % x["mtg"]) if multi else "") for x in rs) or "—"
+    return " ".join(":%02d(%d)%s" % (x["minute"], x["n"], ("·M%d" % x["mtg"]) if multi else "") for x in rs) or "—"
 
 
 def _compose(head, entries):
@@ -1538,7 +1538,7 @@ def compute_pair(pair, dates, st, data=None):
     FAST VERSION (same results as before, checked number by number): the outcome of every minute / hour / day is worked out ONCE for the
     whole data (all minutes together, numpy) and every test day only takes its own window out of it. The old way rebuilt everything
     for every test day and looped minute by minute in Python."""
-    tf, n, atleast = st["tf"], st["n"], st["mode"] == "atleast"
+    tf, minn = st["tf"], st["minn"]
     days_n = engine3.period_days(st["months"])
     out = dict(pair=pair, lists={}, sigs=[], no_data=[], partial=[], missing=0)
     lo_all = day_ts(dates[0]) - (days_n + 10) * 86400
@@ -1602,18 +1602,18 @@ def compute_pair(pair, dates, st, data=None):
                     so[pos[0]] = fix[(side, k)]["s"][0]
                     eo[pos[0]] = fix[(side, k)]["e"][0]
                     dj_[pos[0]] = fix[(side, k)]["dj"][0]
-                b2b = _b2b_day(so)
-                js = np.flatnonzero(b2b == n)
+                b2b = _b2b_day(so)                                           # longest one-day loss run of every minute = that minute's own N
                 rows = []
-                if len(js):
-                    sg, wn, dj_n = _signals(eo, dj_, js, n, atleast)
+                for nn in sorted({int(v) for v in b2b.tolist() if v >= minn}):
+                    js = np.flatnonzero(b2b == nn)
+                    sg, wn, dj_n = _signals(eo, dj_, js, nn, False)
                     for q, j in enumerate(js):
-                        rows.append(dict(minute=int(j) * tf, sig=int(sg[q]), win=int(wn[q]), loss=int(sg[q] - wn[q]), doji=int(dj_n[q]),
+                        rows.append(dict(minute=int(j) * tf, n=nn, sig=int(sg[q]), win=int(wn[q]), loss=int(sg[q] - wn[q]), doji=int(dj_n[q]),
                                          missing=0, signals=[]))
-                sides[side] = dict(lo=(n if rows else None), rows=rows)
+                sides[side] = dict(lo=(min(r_["n"] for r_ in rows) if rows else None), rows=rows)
             per_k[k] = sides
         days_rel = days_abs + d0 - d0_w
-        res = dict(pair=pair, tf=tf, months=st["months"], d0=d0_w, days=days_rel, ks=ks, n_loss=n, scope="day", atleast=atleast, per=per_k)
+        res = dict(pair=pair, tf=tf, months=st["months"], d0=d0_w, days=days_rel, ks=ks, n_loss=None, scope="day", atleast=False, per=per_k)
         first_have = int((int(ts[m_a]) + OFF) // 86400) - d0_w
         first_want = int(days_rel[-1]) - days_n + 1
         short = None
@@ -1641,16 +1641,17 @@ def compute_pair(pair, dates, st, data=None):
             jj = r["minute"] // tf
             res_, lvl, dj = cell["e"][row, jj], cell["lvl"][row, jj], cell["dj"][row, jj]
             streak, loss_h = 0, []
+            nn = r["n"]                                             # this slot's own (auto) loss count
             for j, h in enumerate(hours):
                 v = int(res_[j])
-                due = streak >= n if atleast else streak == n
+                due = streak == nn
                 if v == 0:
                     if due:
                         out["missing"] += 1
                     continue
                 if due:
                     out["sigs"].append(dict(ts=day_ts(d) + h * 3600 + r["minute"] * 60, date=d, pair=pair, side=r["side"], minute=r["minute"],
-                                            hour=h, mtg=r["mtg"], res=v, lvl=int(lvl[j]), doji=bool(dj[j]), streak=streak,
+                                            hour=h, mtg=r["mtg"], n=nn, res=v, lvl=int(lvl[j]), doji=bool(dj[j]), streak=streak,
                                             loss_hours=list(loss_h)))
                 if v == -1:
                     streak += 1
@@ -1666,8 +1667,8 @@ def _mtg_join(st):
 
 
 def head_line(st):
-    return "%d মিনিট • %s • %s • পরপর %d লস (%s) • কমপক্ষে %d সিগন্যাল, ১০০%% উইন" % (
-        st["tf"], months_label(st["months"]), _mtg_join(st), st["n"], MODE_LB[st["mode"]], st["minsig"])
+    return "%d মিনিট • %s • %s • অটো লস (কমপক্ষে %d থেকে, মিনিটের পাশের (৩) = ৩ লসের পর) • কমপক্ষে %d সিগন্যাল, ১০০%% উইন" % (
+        st["tf"], months_label(st["months"]), _mtg_join(st), st["minn"], st["minsig"])
 
 
 def list_texts(d, results, st):
@@ -1700,7 +1701,7 @@ def _mtg_txt(k):
 
 def fmt_signal(s, st):
     side = UP if s["side"] == "G" else DOWN
-    done = ", ".join("%02d:%02d" % (h, s["minute"]) for h in s["loss_hours"][-max(st["n"], 1):])
+    done = ", ".join("%02d:%02d" % (h, s["minute"]) for h in s["loss_hours"][-max(s["n"], 1):])
     return ("%s টেস্ট (রিপ্লে) • %s\n💱 %s   ⏰ %02d:%02d (UTC+6)\n%s\n⏱ টাইম ফ্রেম: %d মিনিট\n🔁 MTG: %s\nℹ️ এই স্লটে পরপর %d লস: %s" % (
         "🧪 OTC" if pairs.is_otc(s["pair"]) else "📈 রিয়েল", s["date"].strftime("%d %b"), pairs.pretty(s["pair"]), s["hour"], s["minute"],
         side, st["tf"], _mtg_txt(s["mtg"]), s["streak"], done))
@@ -1777,13 +1778,22 @@ def summary_texts(sigs, info, st, dates, slots):
     n, w, l, lv = stats(sigs)
     otc = any(pairs.is_otc(p) for p in st["pairs"])
     L = ["📊 ইঞ্জিন ১৫ %s টেস্ট রিপোর্ট • %s" % ("OTC" if otc else "রিয়েল", dates_label(dates)),
-         "%d মিনিট • %s • %s • পরপর %d লস (%s)" % (st["tf"], months_label(st["months"]), _mtg_join(st), st["n"], MODE_LB[st["mode"]]),
+         "%d মিনিট • %s • %s • অটো লস (কমপক্ষে %d থেকে — প্রতিটা স্লট নিজের লস সংখ্যায়)" % (st["tf"], months_label(st["months"]), _mtg_join(st), st["minn"]),
          "%d পেয়ার • রাডার স্লট: %s" % (len(st["pairs"]), " • ".join("%s: %d" % (d.strftime("%d %b"), slots.get(d, 0)) for d in dates)),
          "ℹ️ প্রতিটা দিনের তালিকা শুধু তার আগের দিন পর্যন্ত ডেটা দিয়ে বানানো", ""]
     if n == 0:
         L.append("এই দিন(গুলো)তে কোনো সিগন্যাল হয়নি।")
     else:
         L.append("মোট সিগন্যাল: %d\n✅ উইন %d (%s)\n❌ লস %d\n🎯 উইন রেশিও: %.1f%%" % (n, w, _lv_txt(lv), l, 100.0 * w / n))
+    if n:
+        by_n = {}
+        for s_ in sigs:
+            t_ = by_n.setdefault(s_["n"], [0, 0])
+            t_[0 if s_["res"] == 1 else 1] += 1
+        L += ["", "লসের সংখ্যা অনুযায়ী:"]
+        for k_ in sorted(by_n):
+            a_, b_ = by_n[k_]
+            L.append("  %d লসের পর: %d সিগন্যাল • ✅ %d • ❌ %d" % (k_, a_ + b_, a_, b_))
     if len(dates) > 1 and n:
         L += ["", "দিন ধরে:"]
         for d in dates:
@@ -1822,10 +1832,10 @@ def summary_texts(sigs, info, st, dates, slots):
 def make_csv(sigs):
     bio = io.StringIO()
     w = csv.writer(bio)
-    w.writerow(["date", "time_bdt", "pair", "direction", "result", "win_level", "doji_win", "losses_before"])
+    w.writerow(["date", "time_bdt", "pair", "direction", "result", "win_level", "doji_win", "losses_before", "auto_n"])
     for s in sigs:
         w.writerow([s["date"].isoformat(), "%02d:%02d" % (s["hour"], s["minute"]), pairs.pretty(s["pair"]), "UP" if s["side"] == "G" else "DOWN",
-                    "WIN" if s["res"] == 1 else "LOSS", ("Non-MTG" if s["lvl"] == 0 else "MTG%d" % s["lvl"]) if s["res"] == 1 else "", int(s["doji"]), s["streak"]])
+                    "WIN" if s["res"] == 1 else "LOSS", ("Non-MTG" if s["lvl"] == 0 else "MTG%d" % s["lvl"]) if s["res"] == 1 else "", int(s["doji"]), s["streak"], s["n"]])
     return ("\ufeff" + bio.getvalue()).encode("utf-8")
 
 
@@ -1853,7 +1863,7 @@ def e15_text():
         "⏱ টাইম ফ্রেম: <b>%d মিনিট</b>" % E["tf"],
         "🗓 ব্যাক-টেস্ট সময়কাল: <b>%s</b> (প্রতি টেস্ট-দিনের আগের দিন পর্যন্ত)" % h(months_label(E["months"])),
         "🔁 MTG: <b>%s</b>" % h(mtg),
-        "📉 ব্যাক-টু-ব্যাক লস: <b>%d টা</b> (%s)" % (E["n"], h(MODE_LB[E["mode"]])),
+        "📉 ব্যাক-টু-ব্যাক লস: <b>অটো</b> (সর্বনিম্ন <b>%d</b> লস থেকে; প্রতিটা স্লট নিজের লস সংখ্যায়)" % E["minn"],
         "🔢 ন্যূনতম সিগন্যাল: <b>%d</b>" % E["minsig"],
         "💬 মেসেজ: <b>%s</b>" % ("সব সিগন্যাল + রেজাল্ট (লাইভের মতো)" if E["all_msgs"] else "শুধু সারাংশ"),
         "📎 সাথে পাঠাবে: <b>%s</b>" % h(files),
@@ -1895,9 +1905,8 @@ def e15_kb():
         [Btn(_tick(E["months"] == v, "%dM" % v), callback_data="e15:mo:%d" % v) for v in MONTH_PRESETS]
         + [Btn(_tick(E["months"] not in MONTH_PRESETS, "✏️ " + months_label(E["months"]) if E["months"] not in MONTH_PRESETS else "✏️"), callback_data="e15:mo:custom")],
         [Btn(_tick(v in E["mtg"], lb), callback_data="e15:mtg:%d" % v) for v, lb in MTG_LB.items()],
-        [Btn(_tick(E["n"] == v, "লস %d" % v), callback_data="e15:n:%d" % v) for v in range(1, 7)],
-        [Btn(_tick(E["n"] > 6, "✏️ লস %d (কাস্টম)" % E["n"] if E["n"] > 6 else "✏️ লস কাস্টম"), callback_data="e15:n:custom")],
-        [Btn(_tick(E["mode"] == v, lb), callback_data="e15:md:%s" % v) for v, lb in MODE_LB.items()],
+        [Btn(_tick(E["minn"] == v, "লস ≥%d" % v), callback_data="e15:n:%d" % v) for v in MINN_PRESETS]
+        + [Btn(_tick(E["minn"] not in MINN_PRESETS, "✏️ লস ≥%d" % E["minn"] if E["minn"] not in MINN_PRESETS else "✏️"), callback_data="e15:n:custom")],
         [Btn(_tick(E["minsig"] == v, "সি. ≥%d" % v), callback_data="e15:ms:%d" % v) for v in MINSIG_PRESETS]
         + [Btn(_tick(E["minsig"] not in MINSIG_PRESETS, "✏️ সি. ≥%d" % E["minsig"] if E["minsig"] not in MINSIG_PRESETS else "✏️"), callback_data="e15:ms:custom")],
         [Btn(_tick(E["show_list"], "📋 তালিকা পাঠাও"), callback_data="e15:sl:0"), Btn(_tick(E["all_msgs"], "📨 সব মেসেজ"), callback_data="e15:am:0"),
@@ -2002,7 +2011,7 @@ def _ask(key):
     return {"tf": "✏️ টাইম ফ্রেম কত মিনিট চাও লেখো (যেমন: 2, 3, 4, 5, 10, 15)।\nসংখ্যাটা ৬০-কে ভাগ করতে পারে এমন হতে হবে।",
             "months": "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS,
             "minsig": "✏️ রাডারে ঢুকতে একটা মিনিটে কমপক্ষে কয়টা সিগন্যাল লাগবে লেখো (১ থেকে ৫০)।",
-            "nloss": "✏️ পরপর (ব্যাক-টু-ব্যাক) কয়টা লস হলে সিগন্যাল নিতে চাও লেখো (১ থেকে ২০)।\nযেমন: 7",
+            "nloss": "✏️ সবচেয়ে কম কত লসের পর থেকে মিনিট ধরবে লেখো (১ থেকে ২০)।\nযেমন 3 লিখলে ১-২ লসের মিনিট বাদ যাবে, ৩ ও তার বেশি অটো ধরা হবে।",
             "dates": "📅 কোন কোন দিন টেস্ট করবে লেখো:\n• একটা দিন: 14\n• থেকে-পর্যন্ত: 14-18 (১৪ থেকে ১৮ তারিখ সবগুলো)\n• আলাদা আলাদা: 14,15,16,17,18 (কমা বা স্পেস দিয়ে)\n• অন্য মাস: 14/10 অথবা 2026-10-14\n(আজ বা আগের তারিখ; একসাথে সর্বোচ্চ %d দিন)" % MAX_DAYS}[key]
 
 
@@ -2072,9 +2081,7 @@ async def on_cb(update, ctx):
     elif key == "ms":
         E["wait"], E["minsig"] = False, int(val)
     elif key == "n":
-        E["wait"], E["n"] = False, int(val)
-    elif key == "md":
-        E["mode"] = val
+        E["wait"], E["minn"] = False, int(val)
     elif key == "mtg":
         v = int(val)
         E["mtg"] = [x for x in E["mtg"] if x != v] if v in E["mtg"] else sorted(E["mtg"] + [v])
@@ -2136,7 +2143,7 @@ async def on_text(update, ctx):
         if not t.isdigit() or not (1 <= int(t) <= 20):
             await msg.reply_text("বুঝিনি। ১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 7)।")
             raise ApplicationHandlerStop
-        E["n"] = int(t)
+        E["minn"] = int(t)
     else:
         months = parse_period(txt)
         if months is None:
