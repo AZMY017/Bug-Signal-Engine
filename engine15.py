@@ -1338,6 +1338,32 @@ def parse_dates(text, today):
         return [today - dt.timedelta(days=1)]
     if t in ("আজ", "today"):
         return [today]
+    # '20-25/11' '25,26,27/11' '20-25/11/2026' -> every day on the left, in the month on the right
+    mm = re.fullmatch(r"([\d,\s-]+?)\s*/\s*(\d{1,2})(?:/(\d{2,4}))?", t)
+    if mm and re.search(r"[-,\s]", mm.group(1).strip()) and not re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", mm.group(1).strip()):
+        mon = int(mm.group(2))
+        yr = int(mm.group(3)) if mm.group(3) else today.year
+        yr = yr + 2000 if yr < 100 else yr
+        if not mm.group(3) and mon > today.month:
+            yr -= 1                                   # month is later in the year than now -> it means last year
+        out = []
+        try:
+            for tok in re.split(r"[,\s]+", mm.group(1).strip()):
+                if not tok:
+                    continue
+                r2 = re.fullmatch(r"(\d{1,2})-(\d{1,2})", tok)
+                if r2:
+                    a, b = int(r2.group(1)), int(r2.group(2))
+                    if not (1 <= a <= b <= 31):
+                        return None
+                    out += [dt.date(yr, mon, x) for x in range(a, b + 1)]
+                elif re.fullmatch(r"\d{1,2}", tok):
+                    out.append(dt.date(yr, mon, int(tok)))
+                else:
+                    return None
+        except (ValueError, TypeError):
+            return None
+        return sorted(set(out)) or None
     out = []
     for tok in re.split(r"[,\s]+", t):
         if not tok:
@@ -2309,7 +2335,7 @@ def _ask(key):
             "months": "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS,
             "minsig": "✏️ রাডারে ঢুকতে একটা মিনিটে কমপক্ষে কয়টা সিগন্যাল লাগবে লেখো (১ থেকে ৫০)।",
             "nloss": "✏️ সবচেয়ে কম কত লসের পর থেকে মিনিট ধরবে লেখো (১ থেকে ২০)।\nযেমন 3 লিখলে ১-২ লসের মিনিট বাদ যাবে, ৩ ও তার বেশি অটো ধরা হবে।",
-            "dates": "📅 কোন কোন দিন টেস্ট করবে লেখো:\n• একটা দিন: 14\n• থেকে-পর্যন্ত: 14-18 (১৪ থেকে ১৮ তারিখ সবগুলো)\n• আলাদা আলাদা: 14,15,16,17,18 (কমা বা স্পেস দিয়ে)\n• অন্য মাস: 14/10 অথবা 2026-10-14\n(আজ বা আগের তারিখ; একসাথে সর্বোচ্চ %d দিন)" % MAX_DAYS}[key]
+            "dates": "📅 কোন কোন দিন টেস্ট করবে লেখো:\n• একটা দিন: 14\n• থেকে-পর্যন্ত: 14-18 (১৪ থেকে ১৮ তারিখ সবগুলো)\n• আলাদা আলাদা: 14,15,16,17,18 (কমা বা স্পেস দিয়ে)\n• অন্য মাস: 14/10 অথবা 2026-10-14\n• অন্য মাসের একাধিক দিন: 25-30/11 (নভেম্বরের ২৫ থেকে ৩০) অথবা 25,26,27/11\n(আজ বা আগের তারিখ; একসাথে সর্বোচ্চ %d দিন)" % MAX_DAYS}[key]
 
 
 async def on_cb(update, ctx):
@@ -2419,7 +2445,7 @@ async def on_text(update, ctx):
     if w == "dates":
         ds = parse_dates(txt, dt.datetime.now(BDT).date())
         if not ds:
-            await tidy.err(msg, E, "তারিখ বুঝিনি। এভাবে লেখো: 17 / 17,18,19 / 17-19 / 17/11 / 2026-11-17 / গতকাল")
+            await tidy.err(msg, E, "তারিখ বুঝিনি। এভাবে লেখো: 17 / 17,18,19 / 17-19 / 17/11 / 25-30/11 / 2026-11-17 / গতকাল")
             raise ApplicationHandlerStop
         if any(d > dt.datetime.now(BDT).date() for d in ds):
             await tidy.err(msg, E, "ভবিষ্যতের তারিখ দিয়েছ। আজ বা আগের তারিখ দাও।")
