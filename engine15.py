@@ -1754,7 +1754,22 @@ def _day_messages(sigs, st, d, width):
     for i, part in enumerate(parts):
         h = head if len(parts) == 1 else head + "(%d/%d)\n" % (i + 1, len(parts))
         out.append(h + "<pre>%s</pre>" % html.escape("\n".join(part), quote=False))
+    if out:                                                    # day totals under the LAST part, only up to the chosen MTG level
+        out[-1] += _day_totals([x for x in sigs if x["date"] == d], st)
     return out
+
+
+def _day_totals(day_sigs, st):
+    """Bottom block of a day message: total signals, win per level (Non-MTG .. highest chosen MTG), loss, win ratio."""
+    n, w, lo, lv = stats(day_sigs)
+    kmax = max(st["mtg"]) if st.get("mtg") else 0
+    kmax = max([kmax] + list(lv))
+    lines = ["", "📊 <b>মোট সিগন্যাল: %d</b>" % n]
+    for k in range(kmax + 1):
+        lines.append("✅ %s উইন: <b>%d</b>" % ("নন-MTG" if k == 0 else "MTG%d" % k, lv.get(k, 0)))
+    lines.append("❌ লস: <b>%d</b>" % lo)
+    lines.append("🎯 উইন রেশিও: <b>%.1f%%</b>" % (100.0 * w / n if n else 0.0))
+    return "\n".join(lines)
 
 
 def _pack(lines):
