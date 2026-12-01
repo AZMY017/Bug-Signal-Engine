@@ -1239,6 +1239,7 @@ from telegram.error import BadRequest
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 import pairs
+import tidy
 import source
 
 log = logging.getLogger("engine14")
@@ -1919,7 +1920,7 @@ async def on_cb(update, ctx):
         E["page"] = val
     elif key == "dy" and val == "custom":
         E["days"], E["wait"], E["wait_at"] = "custom", "dates", time.time()
-        await q.message.reply_text(_ask("dates"))
+        await tidy.ask(q, E, _ask("dates"))
         try:
             await q.edit_message_text(e14_text(), reply_markup=e14_kb(), parse_mode="HTML")
         except BadRequest:
@@ -1929,7 +1930,7 @@ async def on_cb(update, ctx):
         E["days"], E["wait"] = val, False
     elif key in ("tf", "mo", "ms", "n") and val == "custom":
         E["wait"], E["wait_at"] = {"tf": "tf", "mo": "months", "ms": "minsig", "n": "nloss"}[key], time.time()
-        await q.message.reply_text(_ask(E["wait"]))
+        await tidy.ask(q, E, _ask(E["wait"]))
         return
     elif key == "tf":
         E["wait"], E["tf"] = False, int(val)
@@ -1977,46 +1978,47 @@ async def on_text(update, ctx):
     if w == "dates":
         ds = parse_dates(txt, dt.datetime.now(BDT).date())
         if not ds:
-            await msg.reply_text("তারিখ বুঝিনি। এভাবে লেখো: 17 / 17,18,19 / 17-19 / 17/11 / 2026-11-17 / গতকাল")
+            await tidy.err(msg, E, "তারিখ বুঝিনি। এভাবে লেখো: 17 / 17,18,19 / 17-19 / 17/11 / 2026-11-17 / গতকাল")
             raise ApplicationHandlerStop
         if any(d > dt.datetime.now(BDT).date() for d in ds):
-            await msg.reply_text("ভবিষ্যতের তারিখ দিয়েছ। আজ বা আগের তারিখ দাও।")
+            await tidy.err(msg, E, "ভবিষ্যতের তারিখ দিয়েছ। আজ বা আগের তারিখ দাও।")
             raise ApplicationHandlerStop
         if len(ds) > MAX_DAYS:
-            await msg.reply_text("একসাথে সর্বোচ্চ %d দিন। কম দিন দাও।" % MAX_DAYS)
+            await tidy.err(msg, E, "একসাথে সর্বোচ্চ %d দিন। কম দিন দাও।" % MAX_DAYS)
             raise ApplicationHandlerStop
         E["dates"], E["days"] = [d.isoformat() for d in ds], "custom"
     elif w == "tf":
         t = txt.lower().replace("মিনিট", "").replace("min", "").replace("m", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 30) or 60 % int(t):
-            await msg.reply_text("বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
+            await tidy.err(msg, E, "বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
             raise ApplicationHandlerStop
         E["tf"] = int(t)
     elif w == "minsig":
         if not txt.isdigit() or not (1 <= int(txt) <= 50):
-            await msg.reply_text("বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
+            await tidy.err(msg, E, "বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
             raise ApplicationHandlerStop
         E["minsig"] = int(txt)
     elif w == "nloss":
         t = txt.lower().replace("লস", "").replace("loss", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 20):
-            await msg.reply_text("বুঝিনি। ১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 7)।")
+            await tidy.err(msg, E, "বুঝিনি। ১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 7)।")
             raise ApplicationHandlerStop
         E["n"] = int(t)
     else:
         months = parse_period(txt)
         if months is None:
-            await msg.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+            await tidy.err(msg, E, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
             raise ApplicationHandlerStop
         E["months"] = months
     E["wait"], E["page"] = False, "main"
-    await msg.reply_text(e14_text(), reply_markup=e14_kb(), parse_mode="HTML")
+    await tidy.finish(msg, E, e14_text(), e14_kb(), "HTML")
     raise ApplicationHandlerStop
 
 
 async def _clear_wait(update, ctx):
     """Another engine's command / button was used: forget a pending ✏️ prompt of /engine14 (does not stop the other handler)."""
     E["wait"] = False
+    await tidy.drop(ctx.bot, E)
 
 
 def register(app, send, allowed, deny, lock, bot_getter):

@@ -25,6 +25,7 @@ from telegram.error import BadRequest
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 import pairs
+import tidy
 import source
 
 log = logging.getLogger("mtgshift")
@@ -434,7 +435,7 @@ async def on_cb(update, ctx):
         S["view"] = "trade" if val == "trade" else "all"
     elif key == "pay" and val == "custom":
         S["wait"], S["wait_at"] = True, time.time()
-        await q.message.reply_text("✏️ কত পার্সেন্টের নিচে হলে রেজাল্ট দেখাবে না সেটা লেখো (যেমন: 80 অথবা 85)। ১ থেকে 100।")
+        await tidy.ask(q, S, "✏️ কত পার্সেন্টের নিচে হলে রেজাল্ট দেখাবে না সেটা লেখো (যেমন: 80 অথবা 85)। ১ থেকে 100।")
         return
     elif key == "pay":
         S["pay"], S["wait"] = float(val), False
@@ -497,10 +498,10 @@ async def on_text(update, ctx):
             except ValueError:
                 v = -1
             if not (1 <= v <= 100):
-                await msg.reply_text("বুঝিনি। ১ থেকে ১০০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 80)।")
+                await tidy.err(msg, S, "বুঝিনি। ১ থেকে ১০০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 80)।")
                 raise ApplicationHandlerStop
             S["pay"], S["wait"] = v, False
-            await msg.reply_text(text_main(), reply_markup=kb_main(), parse_mode="HTML")
+            await tidy.finish(msg, S, text_main(), kb_main(), "HTML")
             raise ApplicationHandlerStop
     if not S["armed"] or now - S["armed_at"] > ARM_SECS or not D["allowed"](update):
         return

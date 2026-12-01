@@ -29,6 +29,7 @@ from telegram.error import BadRequest
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 import pairs
+import tidy
 import source
 
 try:
@@ -651,7 +652,7 @@ async def on_cb(update, ctx):
     elif key == "mo":
         if val == "custom":
             S["wait"], S["wait_at"] = True, time.time()
-            await q.message.reply_text("✏️ কত দিনের রিপোর্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % MAX_DAYS)
+            await tidy.ask(q, S, "✏️ কত দিনের রিপোর্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % MAX_DAYS)
             return
         S["wait"] = False
         S["months"] = int(val)
@@ -685,16 +686,18 @@ async def on_text(update, ctx):
         return
     months = parse_period(msg.text)
     if months is None:
-        await msg.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % MAX_DAYS)
+        await tidy.err(msg, S, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % MAX_DAYS)
         raise ApplicationHandlerStop
     S["months"], S["wait"], S["page"] = months, False, "main"
-    await show(msg)
+    t, pm = render(text_main())
+    await tidy.finish(msg, S, t, kb_pairs() if S["page"] == "pairs" else kb_main(), pm)
     raise ApplicationHandlerStop
 
 
 async def _clear_wait(update, ctx):
     """Another engine's command / button was used: forget a pending ✏️ prompt (does not stop the other handler)."""
     S["wait"] = False
+    await tidy.drop(ctx.bot, S)
 
 
 def register(app, send, allowed, deny, lock, bot_getter):

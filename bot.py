@@ -21,6 +21,7 @@ import engine2
 import live
 import oanda
 import pairs
+import tidy
 import style
 import resultsdb as rdb
 import source
@@ -1009,11 +1010,11 @@ async def on_e3_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     months = e3_parse_period(update.effective_message.text or "")
     if months is None:
-        return await update.effective_message.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+        return await tidy.err(update.effective_message, E3, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
     E3["months"] = months
     E3["wait"] = False
     E3["page"] = "main"
-    await update.effective_message.reply_text(style.fancy(e3_text()), reply_markup=e3_kb(), parse_mode="HTML")
+    await tidy.finish(update.effective_message, E3, style.fancy(e3_text()), e3_kb(), "HTML")
 
 
 async def on_e3_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1049,7 +1050,7 @@ async def on_e3_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             E10["wait"] = False
             E11["wait"] = False
             E9["wait"] = False
-            await q.message.reply_text(
+            await tidy.ask(q, E3, 
                 "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS)
             return
         E3["wait"] = False
@@ -1227,7 +1228,7 @@ async def on_e6_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             E10["wait"] = False
             E11["wait"] = False
             E9["wait"] = False
-            await q.message.reply_text(
+            await tidy.ask(q, E6, 
                 "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS)
             return
         E6["wait"] = False
@@ -1264,7 +1265,7 @@ async def on_e6_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """Reply to the ✏️ custom-period prompt of /engine6 (called from on_e3_text)."""
     months = e3_parse_period(update.effective_message.text or "")
     if months is None:
-        return await update.effective_message.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+        return await tidy.err(update.effective_message, E6, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
     E6["months"] = months
     E6["wait"] = False
     E8["wait"] = False
@@ -1272,7 +1273,7 @@ async def on_e6_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     E11["wait"] = False
     E9["wait"] = False
     E6["page"] = "main"
-    await update.effective_message.reply_text(style.fancy(e6_text()), reply_markup=e6_kb(), parse_mode="HTML")
+    await tidy.finish(update.effective_message, E6, style.fancy(e6_text()), e6_kb(), "HTML")
 
 
 
@@ -1444,7 +1445,7 @@ async def on_e8_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             E8["wait"] = True
             E3["wait"] = False
             E6["wait"] = False
-            await q.message.reply_text(
+            await tidy.ask(q, E8, 
                 "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS)
             return
         E8["wait"] = False
@@ -1478,14 +1479,14 @@ async def on_e8_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """Reply to the ✏️ custom-period prompt of /engine8 (called from on_e3_text)."""
     months = e3_parse_period(update.effective_message.text or "")
     if months is None:
-        return await update.effective_message.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+        return await tidy.err(update.effective_message, E8, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
     E8["months"] = months
     E8["wait"] = False
     E10["wait"] = False
     E11["wait"] = False
     E9["wait"] = False
     E8["page"] = "main"
-    await update.effective_message.reply_text(style.fancy(e8_text()), reply_markup=e8_kb(), parse_mode="HTML")
+    await tidy.finish(update.effective_message, E8, style.fancy(e8_text()), e8_kb(), "HTML")
 
 
 # ---------------------------------------------------------------- /engine9  (Engine 8's lowest-B2B minutes -> straight into Engine 4's loss-streak signals, as text)
@@ -1641,7 +1642,7 @@ async def on_e9_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             E8["wait"] = False
             E10["wait"] = False
             E11["wait"] = False
-            await q.message.reply_text("✏️ টাইম ফ্রেম কত মিনিট চাও লেখো (যেমন: 2, 3, 4, 5, 10, 15)।\nসংখ্যাটা ৬০-কে ভাগ করতে পারে এমন হতে হবে।")
+            await tidy.ask(q, E9, "✏️ টাইম ফ্রেম কত মিনিট চাও লেখো (যেমন: 2, 3, 4, 5, 10, 15)।\nসংখ্যাটা ৬০-কে ভাগ করতে পারে এমন হতে হবে।")
             return
         E9["wait"] = False
         E9["tf"] = int(val)
@@ -1653,7 +1654,7 @@ async def on_e9_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             E8["wait"] = False
             E10["wait"] = False
             E11["wait"] = False
-            await q.message.reply_text(
+            await tidy.ask(q, E9, 
                 "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS)
             return
         E9["wait"] = False
@@ -1685,16 +1686,16 @@ async def on_e9_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if E9["wait"] == "tf":
         t = txt.translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")).lower().replace("মিনিট", "").replace("min", "").replace("m", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 30) or 60 % int(t):
-            return await update.effective_message.reply_text("বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
+            return await tidy.err(update.effective_message, E9, "বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
         E9["tf"] = int(t)
     else:
         months = e3_parse_period(txt)
         if months is None:
-            return await update.effective_message.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+            return await tidy.err(update.effective_message, E9, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
         E9["months"] = months
     E9["wait"] = False
     E9["page"] = "main"
-    await update.effective_message.reply_text(style.fancy(e9_text()), reply_markup=e9_kb(), parse_mode="HTML")
+    await tidy.finish(update.effective_message, E9, style.fancy(e9_text()), e9_kb(), "HTML")
 
 
 # ---------------------------------------------------------------- /engine10  (Signal Radar: Engine 9's 100% slots -> live UP/DOWN alerts)
@@ -1897,7 +1898,7 @@ async def on_e10_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ask = {"tf": "✏️ টাইম ফ্রেম কত মিনিট চাও লেখো (যেমন: 2, 3, 4, 5, 10, 15)।\nসংখ্যাটা ৬০-কে ভাগ করতে পারে এমন হতে হবে।",
                "mo": "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS,
                "ms": "✏️ রাডারে ঢুকতে একটা মিনিটে কমপক্ষে কয়টা সিগন্যাল লাগবে লেখো (১ থেকে ৫০)।"}[key]
-        await q.message.reply_text(ask)
+        await tidy.ask(q, E10, ask)
         return
     elif key == "tf":
         E10["wait"] = False
@@ -1936,20 +1937,20 @@ async def on_e10_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if w == "tf":
         t = txt.lower().replace("মিনিট", "").replace("min", "").replace("m", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 30) or 60 % int(t):
-            return await update.effective_message.reply_text("বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
+            return await tidy.err(update.effective_message, E10, "বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
         E10["tf"] = int(t)
     elif w == "minsig":
         if not txt.isdigit() or not (1 <= int(txt) <= 50):
-            return await update.effective_message.reply_text("বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
+            return await tidy.err(update.effective_message, E10, "বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
         E10["minsig"] = int(txt)
     else:
         months = e3_parse_period(txt)
         if months is None:
-            return await update.effective_message.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+            return await tidy.err(update.effective_message, E10, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
         E10["months"] = months
     E10["wait"] = False
     E10["page"] = "main"
-    await update.effective_message.reply_text(style.fancy(e10_text()), reply_markup=e10_kb(), parse_mode="HTML")
+    await tidy.finish(update.effective_message, E10, style.fancy(e10_text()), e10_kb(), "HTML")
 
 
 # ---------------------------------------------------------------- /engine11  (Engine 10 + where the back-test period ends: DB's last day or a custom date)
@@ -2218,7 +2219,7 @@ async def on_e11_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         E11["wait"] = "date"
         _e11_other_waits_off()
         today = dt.datetime.now(pairs.BDT).date()
-        await q.message.reply_text(
+        await tidy.ask(q, E11, 
             "📅 কোন তারিখ থেকে বিগত %s ব্যাক-টেস্ট হবে লেখো (ওই তারিখটাও ধরা হবে):\n"
             "• শুধু দিন: 13 (এই মাসের ১৩ তারিখ; ভবিষ্যতের হলে আগের মাসের)\n"
             "• দিন/মাস: 13/11\n"
@@ -2240,7 +2241,7 @@ async def on_e11_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                "mo": "✏️ কত দিনের ব্যাক-টেস্ট চাও লেখো:\n• মাস: 7 অথবা 7M\n• দিন: 45D\n• বছর: 1Y\n(সর্বোচ্চ %d দিন)" % E3_MAX_DAYS,
                "ms": "✏️ রাডারে ঢুকতে একটা মিনিটে কমপক্ষে কয়টা সিগন্যাল লাগবে লেখো (১ থেকে ৫০)।",
                "n": "✏️ পরপর (ব্যাক-টু-ব্যাক) কয়টা লস হলে সিগন্যাল নিতে চাও লেখো (১ থেকে ২০)।\nযেমন: 7"}[key]
-        await q.message.reply_text(ask)
+        await tidy.ask(q, E11, ask)
         return
     elif key == "tf":
         E11["wait"] = False
@@ -2280,32 +2281,31 @@ async def on_e11_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if w == "date":
         d = e11_parse_date(txt)
         if d is None:
-            return await update.effective_message.reply_text(
-                "বুঝিনি। এভাবে লেখো: 13 / 13/11 / 13-11-2026 / 2026-11-13 (আজকের তারিখ বা তার আগের তারিখ হতে হবে)")
+            return await tidy.err(update.effective_message, E11, "বুঝিনি। এভাবে লেখো: 13 / 13/11 / 13-11-2026 / 2026-11-13 (আজকের তারিখ বা তার আগের তারিখ হতে হবে)")
         E11["end"] = d
         E11["src"] = "custom"
     elif w == "tf":
         t = txt.lower().replace("মিনিট", "").replace("min", "").replace("m", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 30) or 60 % int(t):
-            return await update.effective_message.reply_text("বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
+            return await tidy.err(update.effective_message, E11, "বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
         E11["tf"] = int(t)
     elif w == "minsig":
         if not txt.isdigit() or not (1 <= int(txt) <= 50):
-            return await update.effective_message.reply_text("বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
+            return await tidy.err(update.effective_message, E11, "বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
         E11["minsig"] = int(txt)
     elif w == "nloss":
         t = txt.lower().replace("লস", "").replace("loss", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 20):
-            return await update.effective_message.reply_text("বুঝিনি। ১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 7)।")
+            return await tidy.err(update.effective_message, E11, "বুঝিনি। ১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 7)।")
         E11["n"] = int(t)
     else:
         months = e3_parse_period(txt)
         if months is None:
-            return await update.effective_message.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+            return await tidy.err(update.effective_message, E11, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
         E11["months"] = months
     E11["wait"] = False
     E11["page"] = "main"
-    await update.effective_message.reply_text(style.fancy(e11_text()), reply_markup=e11_kb(), parse_mode="HTML")
+    await tidy.finish(update.effective_message, E11, style.fancy(e11_text()), e11_kb(), "HTML")
 
 
 # ---------------------------------------------------------------- /engine4  (Loss-streak signal finder)

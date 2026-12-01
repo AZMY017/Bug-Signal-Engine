@@ -1291,6 +1291,7 @@ pass  # engine4 is embedded below
 import live
 import oanda
 import pairs
+import tidy
 import resultsdb as rdb
 import source
 
@@ -1960,7 +1961,7 @@ async def on_cb(update, ctx):
         E["page"] = val
     elif key in ("tf", "mo", "ms", "mn") and val == "custom":
         E["wait"], E["wait_at"] = {"tf": "tf", "mo": "months", "ms": "minsig", "mn": "minn"}[key], time.time()
-        await q.message.reply_text(_ask(E["wait"]))
+        await tidy.ask(q, E, _ask(E["wait"]))
         return
     elif key == "tf":
         E["wait"], E["tf"] = False, int(val)
@@ -2002,34 +2003,35 @@ async def on_text(update, ctx):
     if w == "tf":
         t = txt.lower().replace("মিনিট", "").replace("min", "").replace("m", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 30) or 60 % int(t):
-            await msg.reply_text("বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
+            await tidy.err(msg, E, "বুঝিনি। এমন একটা সংখ্যা লেখো যেটা ৬০-কে ভাগ করে: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30")
             raise ApplicationHandlerStop
         E["tf"] = int(t)
     elif w == "minsig":
         if not txt.isdigit() or not (1 <= int(txt) <= 50):
-            await msg.reply_text("বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
+            await tidy.err(msg, E, "বুঝিনি। ১ থেকে ৫০-এর মধ্যে একটা সংখ্যা লেখো।")
             raise ApplicationHandlerStop
         E["minsig"] = int(txt)
     elif w == "minn":
         t = txt.lower().replace("লস", "").replace("loss", "").strip()
         if not t.isdigit() or not (1 <= int(t) <= 20):
-            await msg.reply_text("বুঝিনি। ১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 3)।")
+            await tidy.err(msg, E, "বুঝিনি। ১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 3)।")
             raise ApplicationHandlerStop
         E["minn"] = int(t)
     else:
         months = parse_period(txt)
         if months is None:
-            await msg.reply_text("বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
+            await tidy.err(msg, E, "বুঝিনি। এভাবে লেখো: 7 / 7M / 45D / 1Y (১–%d দিনের মধ্যে)" % E3_MAX_DAYS)
             raise ApplicationHandlerStop
         E["months"] = months
     E["wait"], E["page"] = False, "main"
-    await msg.reply_text(e17_text(), reply_markup=e17_kb())
+    await tidy.finish(msg, E, e17_text(), e17_kb())
     raise ApplicationHandlerStop
 
 
 async def _clear_wait(update, ctx):
     """Another engine's command / button was used: forget a pending ✏️ prompt of /engine17 (does not stop the other handler)."""
     E["wait"] = False
+    await tidy.drop(ctx.bot, E)
 
 
 def register(app, send, allowed, deny, lock, bot_getter):

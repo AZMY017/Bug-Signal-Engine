@@ -790,6 +790,7 @@ from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHa
 e3 = engine3
 pass  # engine4 is embedded below
 import pairs
+import tidy
 import source
 
 log = logging.getLogger("otctest")
@@ -1271,11 +1272,11 @@ async def on_text(update, ctx):
     if st["step"] == "dln":
         mm = re.search(r"\d+", _digits(txt))
         if not mm or not (1 <= int(mm.group(0)) <= 20):
-            await msg.reply_text("১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 7)।")
+            await tidy.err(msg, st, "১ থেকে ২০-এর মধ্যে একটা সংখ্যা লেখো (যেমন: 7)।")
             raise ApplicationHandlerStop
         st["dl"]["n"] = int(mm.group(0))
         st["step"] = "dl"
-        await msg.reply_text(_dl_text(m), reply_markup=_kb_dl(m))
+        await tidy.finish(msg, st, _dl_text(m), _kb_dl(m))
         raise ApplicationHandlerStop
     if st["step"] == "date":
         today = dt.datetime.now(BDT).date()
@@ -1417,7 +1418,7 @@ async def on_cb(update, ctx):
             if val == "custom":
                 st["step"] = "dln"
                 await q.answer()
-                return await q.message.reply_text("✏️ পরপর কয়টা লস হলে সিগন্যাল ধরবে লেখো (১ থেকে ২০, যেমন: 7)।")
+                return await tidy.ask(q, st, "✏️ পরপর কয়টা লস হলে সিগন্যাল ধরবে লেখো (১ থেকে ২০, যেমন: 7)।")
             d["n"] = int(val)
         elif key == "go":
             hdr = dict(tf=d["tf"], n=d["n"], atleast=d["atleast"], mtgs=[d["mtg"]])
