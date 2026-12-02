@@ -48,8 +48,8 @@ MTG_LB = {0: "নন-MTG", 1: "MTG1", 2: "MTG2", 3: "MTG3"}
 TTF_LB = {0: "সিগন্যালের সমান", 1: "M1", 5: "M5", 15: "M15"}
 N_LB = (1, 2, 3, 5)
 BRK_LB = {"range": "রেঞ্জ", "flip": "সরাসরি উল্টো"}
-FLT_LB = {"with": "📈 পক্ষে", "against": "📉 বিপক্ষে", "with_range": "📈+↔️ পক্ষে+রেঞ্জ", "against_range": "📉+↔️ বিপক্ষে+রেঞ্জ"}
-FLT_SET = {"with": {"with"}, "against": {"against"}, "with_range": {"with", "range"}, "against_range": {"against", "range"}}
+FLT_LB = {"with": "📈 পক্ষে", "against": "📉 বিপক্ষে", "range": "↔️ শুধু রেঞ্জ", "with_range": "📈+↔️ পক্ষে+রেঞ্জ", "against_range": "📉+↔️ বিপক্ষে+রেঞ্জ"}
+FLT_SET = {"with": {"with"}, "against": {"against"}, "range": {"range"}, "with_range": {"with", "range"}, "against_range": {"against", "range"}}
 REL_LB = {"with": "পক্ষে", "against": "বিপক্ষে", "range": "রেঞ্জ"}
 ARROW = {1: "↑", -1: "↓", 0: "↔"}
 MAX_IMG = 20                    # at most this many loss charts per press (albums of 10: Telegram flood control)
@@ -474,8 +474,8 @@ def text_main():
 def kb_main():
     f = list(FLT_LB.items())
     return Markup([
-        [Btn(_tick(S["flt"] == k, lb), callback_data="tf:flt:%s" % k) for k, lb in f[:2]],
-        [Btn(_tick(S["flt"] == k, lb), callback_data="tf:flt:%s" % k) for k, lb in f[2:]],
+        [Btn(_tick(S["flt"] == k, lb), callback_data="tf:flt:%s" % k) for k, lb in f[:3]],      # পক্ষে | বিপক্ষে | শুধু রেঞ্জ
+        [Btn(_tick(S["flt"] == k, lb), callback_data="tf:flt:%s" % k) for k, lb in f[3:]],     # পক্ষে+রেঞ্জ | বিপক্ষে+রেঞ্জ
         [Btn(_tick(S["mtg"] == v, lb), callback_data="tf:mtg:%d" % v) for v, lb in MTG_LB.items()],
         [Btn(_tick(S["ttf"] == v, lb), callback_data="tf:ttf:%d" % v) for v, lb in TTF_LB.items()],
         [Btn(_tick(S["n"] == v, "সুইং %d" % v), callback_data="tf:n:%d" % v) for v in N_LB],
