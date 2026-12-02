@@ -1264,12 +1264,13 @@ D = {}                             # injected by register(): send, allowed, deny
 
 # wait: False | "tf" | "months" | "minsig" | "nloss" | "dates" | "wlb" | "wpct"
 # days: "y" (yesterday) | "t" (today) | "custom" (E["dates"] = list of ISO dates)
+WO_MODES = {"white": ("⚪", "WHITEOUT", "হোয়াইট আউট"), "black": ("⚫", "BLACKOUT", "ব্ল্যাক আউট")}   # Blackout = the opposite colour of the Reference wins
 WO_LB_PRESETS = (7, 8, 10)         # ⚪ WHITEOUT mode: lookback days
 WO_PCT_PRESETS = (100, 80, 60)     # ⚪ WHITEOUT mode: confirmation %
 WO_MIN_VALID_PCT = 60              # a slot needs at least this % of the lookback days to have valid candles (same as the OTC signal bot)
 E = dict(mkt="real", tf=1, months=4, mtg=[1], minn=2, minsig=3, pairs=[], page="main", wait=False, wait_at=0.0,
          days="y", dates=[], show_list=True, all_msgs=False, csv=True, diag=False, running=False, stop=False,
-         mode="loss", wo_lb=7, wo_pct=100, wo_strat="b2b")      # mode: "loss" (the old auto back-to-back loss engine) | "white" (⚪ WHITEOUT)
+         mode="loss", wo_lb=7, wo_pct=100, wo_strat="b2b")      # mode: "loss" (the old auto back-to-back loss engine) | "white" (⚪ WHITEOUT) | "black" (⚫ BLACKOUT)
 
 
 # ---------------------------------------------------------------- small helpers (copied from bot.py / otctest.py, so nothing is imported from them)
@@ -1728,7 +1729,7 @@ def _wo_hist_dates(d, st):
     return [d - dt.timedelta(days=step * k) for k in range(1, st["wo_lb"] + 1)]
 
 
-def _rel_levels(dirm, val, k):
+def _rel_levels(dirm, val, k, same=True):
     """Outcome of EVERY (day, candle) as a Reference, all at once (numpy). dirm/val: (days, S). -> int8 (days, S):
     -2 = invalid (doji / missing Reference, or a missing Entry candle before a win), -1 = LOSS, e = WIN on Entry number e (0 = direct, 1 = MTG 1 ...)."""
     nd, S = dirm.shape
@@ -1742,15 +1743,16 @@ def _rel_levels(dirm, val, k):
         if sh < S:
             x[:, :S - sh] = dirm[:, sh:]
             xv[:, :S - sh] = val[:, sh:]
-        hit = alive & xv & (x == dirm)
+        tgt = dirm if same else -dirm                                 # WHITEOUT: same colour as the Reference, BLACKOUT: the opposite colour
+        hit = alive & xv & (x == tgt)
         lev[hit] = e
-        alive = alive & xv & (x != dirm)
+        alive = alive & xv & (x != tgt)
     lev[alive] = -1
     return lev
 
 
 def compute_pair_wo(pair, dates, st, data=None):
-    """WHITEOUT list + replay for ONE pair. Same return shape as compute_pair (lists / sigs / no_data / partial / missing)."""
+    """WHITEOUT / BLACKOUT (st["mode"]) list + replay for ONE pair. Same return shape as compute_pair (lists / sigs / no_data / partial / missing)."""
     tf, n, pct = st["tf"], st["wo_lb"], st["wo_pct"]
     ks = sorted(st["mtg"])
     out = dict(pair=pair, lists={}, sigs=[], no_data=[], partial=[], missing=0, diag=None)
@@ -1771,7 +1773,9 @@ def compute_pair_wo(pair, dates, st, data=None):
     ok_slot = np.zeros(S, bool)                                       # the ENTRY candle must start in the pair's trading hours
     for q in range(S - 1):
         ok_slot[q] = ((q + 1) // per) in hours
-    lev = {k: _rel_levels(dirm, val, k) for k in ks}
+    same = st.get("mode") != "black"
+    lev = {k: _rel_levels(dirm, val, k, same) for k in ks}
+    dg = out["diag"] = dict(back=[], test=[]) if st.get("diag") else None
     lt_day = lt // 86400
     min_valid = max(1, int(np.ceil(n * WO_MIN_VALID_PCT / 100.0 - 1e-9)))
     day_rules = {}
@@ -1791,6 +1795,13 @@ def compute_pair_wo(pair, dates, st, data=None):
             okk = ok_slot.copy()
             okk[S - k - 1:] = False                                   # the Reference and ALL entry candles must fit in the same day
             okq = okk & (vc >= min_valid) & (wc * 100 >= pct * vc - 1e-9) & (vc > 0)
+            if dg is not None:
+                pcs = np.where(vc > 0, 100.0 * wc / np.maximum(vc, 1), 0.0)
+                cand = okk & (vc > 0)
+                dg["back"].append(dict(date=d, pair=pair, k=k, days=len(rows), cand=int(cand.sum()),
+                                       listed=int(okq.sum()), low_valid=int((cand & (vc < min_valid)).sum()),
+                                       below_pct=int((cand & (vc >= min_valid) & ~okq).sum()),
+                                       h100=int((cand & (pcs >= 99.999)).sum()), h80=int((cand & (pcs >= 80)).sum()), h60=int((cand & (pcs >= 60)).sum())))
             for q in np.flatnonzero(okq):
                 q = int(q)
                 if q in taken:
@@ -1808,6 +1819,9 @@ def compute_pair_wo(pair, dates, st, data=None):
         row = int((day_ts(d) + OFF) // 86400 - d0)
         if row < 0 or row >= nd or not val[row].any():
             out["no_data"].append(d)
+            if dg is not None:
+                for r in rs:
+                    dg["test"].append(dict(date=d, pair=pair, entry=(r["q"] + 1) * tf, k=r["k"], wins=r["wins"], valid=r["valid"], pct=r["pct"], status="NO_DATA_TEST_DAY"))
             continue
         i_last = int(np.searchsorted(lt_day, (day_ts(d) + OFF) // 86400, "right")) - 1
         last_loc = int(lt[i_last])
@@ -1816,12 +1830,20 @@ def compute_pair_wo(pair, dates, st, data=None):
         for r in rs:
             q = r["q"]
             L = int(lev[r["k"]][row, q])
-            if L == -2:
-                if not (val[row, q] and dirm[row, q] == 0):           # doji Reference = no trade; anything else invalid = candle missing
-                    out["missing"] += 1
-                continue
             e = q + 1
-            out["sigs"].append(dict(ts=day_ts(d) + e * tf * 60, date=d, pair=pair, side=("G" if int(dirm[row, q]) == 1 else "R"),
+            if L == -2:
+                doji_ref = bool(val[row, q] and dirm[row, q] == 0)
+                if not doji_ref:                                      # doji Reference = no trade; anything else invalid = candle missing
+                    out["missing"] += 1
+                if dg is not None:
+                    dg["test"].append(dict(date=d, pair=pair, entry=e * tf, k=r["k"], wins=r["wins"], valid=r["valid"], pct=r["pct"],
+                                           status=("NO_TRADE_DOJI_REFERENCE" if doji_ref else "SKIPPED_CANDLE_MISSING")))
+                continue
+            if dg is not None:
+                dg["test"].append(dict(date=d, pair=pair, entry=e * tf, k=r["k"], wins=r["wins"], valid=r["valid"], pct=r["pct"],
+                                       status=("WIN_E%d" % L) if L >= 0 else "LOSS"))
+            up = int(dirm[row, q]) == 1
+            out["sigs"].append(dict(ts=day_ts(d) + e * tf * 60, date=d, pair=pair, side=("G" if up == same else "R"),
                                     minute=(e % per) * tf, hour=e // per, mtg=r["k"], n=0, res=(1 if L >= 0 else -1), lvl=max(L, 0),
                                     doji=False, streak=0, loss_hours=[], pct=r["pct"], lb=n))
     return out
@@ -1838,7 +1860,7 @@ def head_line(st):
 
 
 def head_line_wo(st):
-    return "⚪ WHITEOUT • %d মিনিট • %s • %s • কনফার্মেশন %d%%" % (
+    return WO_MODES[st["mode"]][0] + " " + WO_MODES[st["mode"]][1] + " • %d মিনিট • %s • %s • কনফার্মেশন %d%%" % (
         st["tf"], ("গত %d দিন (পরপর)" % st["wo_lb"]) if st["wo_strat"] == "b2b" else ("গত %d সপ্তাহের একই বার" % st["wo_lb"]),
         _mtg_join(st), st["wo_pct"])
 
@@ -1855,8 +1877,8 @@ def list_texts_wo(d, results, st):
         for u in x["rules"]:
             rows.append((u["entry"], pairs.pretty(r["pair"]), u))
     rows.sort(key=lambda t_: (t_[0], t_[1]))
-    head = "⚪ ইঞ্জিন ১৫ WHITEOUT তালিকা — %s-এর টেস্টের জন্য\n%s\n📆 হিসাব হয়েছে: %s\nমোট সিগন্যাল: %d" % (
-        d.strftime("%d %b %Y"), head_line_wo(st),
+    head = "%s ইঞ্জিন ১৫ %s তালিকা — %s-এর টেস্টের জন্য\n%s\n📆 হিসাব হয়েছে: %s\nমোট সিগন্যাল: %d" % (
+        WO_MODES[st["mode"]][0], WO_MODES[st["mode"]][1], d.strftime("%d %b %Y"), head_line_wo(st),
         ("%s → %s (টেস্টের আগের দিনগুলো)" % (min(spans).isoformat(), max(spans).isoformat())) if spans else "ডেটা পাওয়া যায়নি", len(rows))
     if nodata:
         head += "\n⚠️ ডেটা নেই/কম: " + ", ".join(nodata)
@@ -1878,9 +1900,9 @@ def list_texts_wo(d, results, st):
 
 def fmt_signal_wo(s, st):
     side = UP if s["side"] == "G" else DOWN
-    return "%s টেস্ট (রিপ্লে) • ⚪ WHITEOUT • %s\n💱 %s   ⏰ %02d:%02d (UTC+6)\n%s\n⏱ টাইম ফ্রেম: %d মিনিট\n🔁 MTG: %s\nℹ️ আগের ক্যান্ডেল যেদিকে গেছে সেদিকেই Entry • তালিকায় মিল %d%%" % (
-        "🧪 OTC" if pairs.is_otc(s["pair"]) else "📈 রিয়েল", s["date"].strftime("%d %b"), pairs.pretty(s["pair"]), s["hour"], s["minute"],
-        side, st["tf"], _mtg_txt(s["mtg"]), s["pct"])
+    return "%s টেস্ট (রিপ্লে) • %s %s • %s\n💱 %s   ⏰ %02d:%02d (UTC+6)\n%s\n⏱ টাইম ফ্রেম: %d মিনিট\n🔁 MTG: %s\nℹ️ আগের ক্যান্ডেল যেদিকে গেছে %s • তালিকায় মিল %d%%" % (
+        "🧪 OTC" if pairs.is_otc(s["pair"]) else "📈 রিয়েল", WO_MODES[st["mode"]][0], WO_MODES[st["mode"]][1], s["date"].strftime("%d %b"), pairs.pretty(s["pair"]), s["hour"], s["minute"],
+        side, st["tf"], _mtg_txt(s["mtg"]), ("সেদিকেই Entry" if st["mode"] == "white" else "তার উল্টোদিকে Entry"), s["pct"])
 
 
 def list_texts(d, results, st):
@@ -2004,8 +2026,8 @@ def summary_texts(sigs, info, st, dates, slots):
     3) the loss list + notes."""
     n, w, l, lv = stats(sigs)
     otc = any(pairs.is_otc(p) for p in st["pairs"])
-    wo = st.get("mode") == "white"
-    L = ["📊 ইঞ্জিন ১৫ %s%s টেস্ট রিপোর্ট • %s" % ("⚪ WHITEOUT " if wo else "", "OTC" if otc else "রিয়েল", dates_label(dates)),
+    wo = st.get("mode") in WO_MODES
+    L = ["📊 ইঞ্জিন ১৫ %s%s টেস্ট রিপোর্ট • %s" % ((WO_MODES[st["mode"]][0] + " " + WO_MODES[st["mode"]][1] + " ") if wo else "", "OTC" if otc else "রিয়েল", dates_label(dates)),
          head_line_wo(st) if wo else "%d মিনিট • %s • %s • অটো লস (কমপক্ষে %d থেকে — প্রতিটা স্লট নিজের লস সংখ্যায়)" % (st["tf"], months_label(st["months"]), _mtg_join(st), st["minn"]),
          "%d পেয়ার • %s: %s" % (len(st["pairs"]), "সিগন্যাল স্লট" if wo else "রাডার স্লট", " • ".join("%s: %d" % (d.strftime("%d %b"), slots.get(d, 0)) for d in dates)),
          "ℹ️ প্রতিটা দিনের তালিকা শুধু তার আগের দিনগুলোর ডেটা দিয়ে বানানো" if wo else "ℹ️ প্রতিটা দিনের তালিকা শুধু তার আগের দিন পর্যন্ত ডেটা দিয়ে বানানো", ""]
@@ -2078,6 +2100,58 @@ def make_csv(sigs):
 
 
 # ---------------------------------------------------------------- 4) settings screen
+def make_diag_wo(results, st, dates, info, slots, sigs):
+    """🩺 reason report of the WHITEOUT / BLACKOUT modes -> (text bytes, csv bytes). Built from the data compute_pair_wo collected."""
+    ic, nm, _bn = WO_MODES[st["mode"]]
+    L = ["ENGINE 15 %s REASON REPORT" % nm, "=" * 60,
+         "Rule: Reference candle = the candle before the Entry time. %s: an Entry candle with the %s colour as the Reference = WIN; the first match wins, no match in any attempt = LOSS."
+         % (nm, "SAME" if st["mode"] == "white" else "OPPOSITE"),
+         "A doji Reference or a missing candle is never a WIN or a LOSS.",
+         "Settings: M%d, %s, lookback %d %s, confirmation %d%%, MTG %s, min valid days %d%% of the lookback" % (
+             st["tf"], nm, st["wo_lb"], "days (back-to-back)" if st["wo_strat"] == "b2b" else "weeks (same weekday)", st["wo_pct"], _mtg_join(st), WO_MIN_VALID_PCT),
+         "Test days: %s | pairs: %d" % (dates_label(dates), len(st["pairs"])), ""]
+    back = [b for r in results if r.get("diag") for b in r["diag"]["back"]]
+    test = [t for r in results if r.get("diag") for t in r["diag"]["test"]]
+    L += ["1) LIST BUILDING (per test day, all pairs and MTG levels together)", "-" * 60,
+          "date        slots_checked  listed  too_few_valid_days  below_confirmation  | slots with match >=100%  >=80%  >=60%"]
+    for d in dates:
+        bs = [b for b in back if b["date"] == d]
+        if not bs:
+            L.append("%s  no list (no history candles before this day)" % d.isoformat())
+            continue
+        g = lambda key: sum(b[key] for b in bs)  # noqa: E731
+        L.append("%s  %13d  %6d  %18d  %18d  | %24d  %5d  %5d" % (d.isoformat(), g("cand"), g("listed"), g("low_valid"), g("below_pct"), g("h100"), g("h80"), g("h60")))
+    L += ["", "2) REPLAY ON THE TEST DAY", "-" * 60]
+    tot = {}
+    for t in test:
+        key = "WIN" if t["status"].startswith("WIN") else t["status"]
+        tot[key] = tot.get(key, 0) + 1
+    w, lo = tot.get("WIN", 0), tot.get("LOSS", 0)
+    L.append("signals fired: %d | WIN %d | LOSS %d | win ratio %s" % (w + lo, w, lo, ("%.1f%%" % (100.0 * w / (w + lo))) if (w + lo) else "-"))
+    for key in ("NO_TRADE_DOJI_REFERENCE", "SKIPPED_CANDLE_MISSING", "NO_DATA_TEST_DAY"):
+        if tot.get(key):
+            L.append("%s: %d" % (key, tot[key]))
+    fired = [t for t in test if t["status"].startswith("WIN") or t["status"] == "LOSS"]
+    if fired:
+        exp = sum(t["pct"] for t in fired) / len(fired)
+        L.append("average match %% these slots had in the lookback: %.1f%% -> real result on the test day: %.1f%%" % (exp, 100.0 * w / len(fired)))
+        L += ["", "per pair:"]
+        for p in sorted({t["pair"] for t in fired}):
+            ft = [t for t in fired if t["pair"] == p]
+            pw = sum(1 for t in ft if t["status"].startswith("WIN"))
+            L.append("  %-12s signals %3d  WIN %3d  LOSS %3d  %.0f%%" % (pairs.pretty(p), len(ft), pw, len(ft) - pw, 100.0 * pw / len(ft)))
+    L += ["", "3) NOTES", "-" * 60,
+          "- A list only uses days BEFORE the test day, so the test day can never leak into its own list.",
+          "- 'too_few_valid_days' = fewer than %d%% of the lookback days had usable candles for that slot." % WO_MIN_VALID_PCT,
+          "- 'below_confirmation' = enough valid days, but the match ratio was under %d%%." % st["wo_pct"]]
+    bio = io.StringIO()
+    wr = csv.writer(bio)
+    wr.writerow(["date", "pair", "entry_time_bdt", "mtg", "lookback_wins", "lookback_valid", "match_pct", "test_day_status"])
+    for t in sorted(test, key=lambda x: (x["date"], x["entry"], x["pair"])):
+        wr.writerow([t["date"].isoformat(), pairs.pretty(t["pair"]), "%02d:%02d" % (t["entry"] // 60, t["entry"] % 60), t["k"], t["wins"], t["valid"], t["pct"], t["status"]])
+    return ("\n".join(L) + "\n").encode("utf-8"), ("\ufeff" + bio.getvalue()).encode("utf-8")
+
+
 def e15_text_wo():
     """Dashboard text of the ⚪ WHITEOUT mode (same layout as the loss mode)."""
     h = lambda x: html.escape(str(x), quote=False)
@@ -2086,13 +2160,16 @@ def e15_text_wo():
     files = " + ".join(x for x, f in (("তালিকার মেসেজ", E["show_list"]), ("CSV", E["csv"])) if f) or "শুধু রিপোর্ট"
     nd = len(test_dates())
     otc = E["mkt"] == "otc"
+    ic, nm, bn = WO_MODES[E["mode"]]
     lb_txt = ("গত %d দিন (পরপর)" % E["wo_lb"]) if E["wo_strat"] == "b2b" else ("গত %d সপ্তাহের একই বার (SAME DAY)" % E["wo_lb"])
+    INTRO = ("<blockquote>⚪ <b>Reference ক্যান্ডেল</b> যেদিকে গেছে, তার পরের <b>Entry ক্যান্ডেল</b> একই দিকে গেলে WIN (সবুজের পর সবুজ = BUY, লালের পর লাল = PUT)।\n\n"
+             if E["mode"] == "white" else
+             "<blockquote>⚫ <b>Reference ক্যান্ডেল</b> যেদিকে গেছে, তার পরের <b>Entry ক্যান্ডেল</b> উল্টোদিকে গেলে WIN (সবুজের পর লাল = PUT, লালের পর সবুজ = BUY)।\n\n")
     lines = [
-        "⚪ <b>ইঞ্জিন ১৫ — হোয়াইট আউট ব্যাক-টেস্ট ও রিপ্লে</b>",
+        "%s <b>ইঞ্জিন ১৫ — %s ব্যাক-টেস্ট ও রিপ্লে</b>" % (ic, bn),
         "%s",
         "📖 <b>এটা কী করে</b>",
-        "<blockquote>⚪ <b>Reference ক্যান্ডেল</b> যেদিকে গেছে, তার পরের <b>Entry ক্যান্ডেল</b> একই দিকে গেলে WIN (সবুজের পর সবুজ = BUY, লালের পর লাল = PUT)।\n\n"
-        "প্রতিটা টেস্ট-দিনের জন্য বট:\n"
+        INTRO + "প্রতিটা টেস্ট-দিনের জন্য বট:\n"
         "১️⃣ আগের দিনগুলোর ডেটা দেখে, যে স্লটে মিলের হার কনফার্মেশন %-এর সমান বা বেশি তার তালিকা বানায়\n"
         "২️⃣ ওই দিনের আসল ক্যান্ডেলে রিপ্লে চালিয়ে WIN / LOSS বের করে\n\n"
         "🔒 টেস্টের দিনের ডেটা তালিকায় ঢোকে না।</blockquote>",
@@ -2104,7 +2181,7 @@ def e15_text_wo():
         "🎯 কনফার্মেশন: <b>%d%%</b> (valid দিনের মধ্যে)" % E["wo_pct"],
         "🔁 MTG: <b>%s</b>" % h(mtg),
         "💬 মেসেজ: <b>%s</b>" % ("সব সিগন্যাল + রেজাল্ট (লাইভের মতো)" if E["all_msgs"] else "শুধু সারাংশ"),
-        "📎 সাথে পাঠাবে: <b>%s</b>" % h(files),
+        "📎 সাথে পাঠাবে: <b>%s</b>" % h(files + (" + কারণ রিপোর্ট" if E["diag"] else "")),
         "💱 পেয়ার: <b>%s</b>" % h(ps),
         "%s",
         "🌍 <b>মার্কেট সেটিং</b>",
@@ -2112,7 +2189,7 @@ def e15_text_wo():
          "🟢 মার্কেট: <b>রিয়েল</b>\n🕛 সময়: <b>দুপুর ১২:০০ – ২৩:৫৯ (BDT)</b>"),
         "%s",
         "ℹ️ <i>একাধিক দিনের জন্য ✏️ তারিখ চেপে 14-18 অথবা 25-30/11 লেখো (একসাথে সর্বোচ্চ %d দিন)।</i>" % MAX_DAYS]
-    bars = iter(["⬜" * 9, "🟦" * 9, "🟧" * 9, "⬜" * 9])
+    bars = iter([("⬜" if E["mode"] == "white" else "⬛") * 9, "🟦" * 9, "🟧" * 9, ("⬜" if E["mode"] == "white" else "⬛") * 9])
     out = []
     for ln in lines:
         out.append(next(bars) if ln == "%s" else ln)
@@ -2123,7 +2200,7 @@ def e15_text_wo():
 
 def e15_text():
     """HTML message (parse_mode HTML): bold headings/values, coloured emoji bars, quote block for the explanation."""
-    if E["mode"] == "white":
+    if E["mode"] in WO_MODES:
         return e15_text_wo()
     h = lambda x: html.escape(str(x), quote=False)
     ps = ", ".join(pairs.pretty(p) for p in E["pairs"]) or "বাছাই করোনি"
@@ -2179,8 +2256,9 @@ def e15_kb():
         rows.append([Btn("সব পেয়ার", callback_data="e15:pall:0"), Btn("পরিষ্কার", callback_data="e15:pclr:0"), Btn("⬅️ ফিরে", callback_data="e15:pg:main")])
         return Markup(rows)
     custom = E["days"] == "custom"
-    white = E["mode"] == "white"
-    mode_row = [Btn(_tick(not white, "🔻 লস-স্ট্রিক"), callback_data="e15:md:loss"), Btn(_tick(white, "⚪ হোয়াইট আউট"), callback_data="e15:md:white")]
+    white = E["mode"] in WO_MODES
+    mode_row = [Btn(_tick(E["mode"] == "loss", "🔻 লস-স্ট্রিক"), callback_data="e15:md:loss"), Btn(_tick(E["mode"] == "white", "⚪ হোয়াইট আউট"), callback_data="e15:md:white"),
+                Btn(_tick(E["mode"] == "black", "⚫ ব্ল্যাক আউট"), callback_data="e15:md:black")]
     mkt_row = [Btn(_tick(E["mkt"] == v, lb), callback_data="e15:mk:%s" % v) for v, lb in (("real", "🌍 রিয়েল মার্কেট"), ("otc", "🧪 OTC মার্কেট"))]
     day_row = [Btn(_tick(E["days"] == "y", "গতকাল"), callback_data="e15:dy:y"), Btn(_tick(E["days"] == "t", "আজ"), callback_data="e15:dy:t"),
                Btn(_tick(custom, ("✏️ " + dates_label()) if custom and E["dates"] else "✏️ তারিখ"), callback_data="e15:dy:custom")]
@@ -2206,7 +2284,7 @@ def e15_kb():
             + [Btn(_tick(E["minn"] not in MINN_PRESETS, "✏️ লস ≥%d" % E["minn"] if E["minn"] not in MINN_PRESETS else "✏️"), callback_data="e15:n:custom")],
             [Btn(_tick(E["minsig"] == v, "সি. ≥%d" % v), callback_data="e15:ms:%d" % v) for v in MINSIG_PRESETS]
             + [Btn(_tick(E["minsig"] not in MINSIG_PRESETS, "✏️ সি. ≥%d" % E["minsig"] if E["minsig"] not in MINSIG_PRESETS else "✏️"), callback_data="e15:ms:custom")]]
-        tail.append([Btn(_tick(E["diag"], "🩺 কারণ রিপোর্ট"), callback_data="e15:dg:0")])
+    tail.append([Btn(_tick(E["diag"], "🩺 কারণ রিপোর্ট"), callback_data="e15:dg:0")])
     rows = [mode_row, mkt_row, day_row, tf_row] + mid + tail
     rows.append([Btn("💱 পেয়ার (%d)" % len(E["pairs"]), callback_data="e15:pg:pairs")])
     rows.append([Btn("⏹ বন্ধ করো", callback_data="e15:stop:0") if E["running"] else Btn("▶️ চালাও", callback_data="e15:run:0")])
@@ -2415,7 +2493,7 @@ async def _job(chat_id, st, dates):
     kb_stop = Markup([[Btn("⏹ বন্ধ করো", callback_data="e15:stop:0")]])
     prog = None
     loads = {}
-    white = st.get("mode") == "white"
+    white = st.get("mode") in WO_MODES
     try:
         prog = await send(chat_id, "⏳ ইঞ্জিন ১৫: %s — তালিকা বানাচ্ছি ও রিপ্লে করছি…" % dates_label(dates), reply_markup=kb_stop)
         results = []
@@ -2482,9 +2560,9 @@ async def _job(chat_id, st, dates):
                 await D["bot"]().send_document(chat_id, bio, caption="প্রতিটা সিগন্যালের তারিখ, সময় ও রেজাল্ট")
             except Exception:  # noqa
                 log.exception("engine15 csv failed")
-        if st.get("diag") and not white:                            # 🩺 reason report (ticked on the button panel)
+        if st.get("diag"):                                          # 🩺 reason report (ticked on the button panel)
             try:
-                dtxt, dcsv = await asyncio.to_thread(make_diag, results, st, dates, info, slots, sigs)
+                dtxt, dcsv = await asyncio.to_thread(make_diag_wo if white else make_diag, results, st, dates, info, slots, sigs)
                 stamp = dt.datetime.now(BDT).strftime("%Y%m%d_%H%M")
                 b1, b2 = io.BytesIO(dtxt), io.BytesIO(dcsv)
                 b1.name, b2.name = "engine15_reason_report_%s.txt" % stamp, "engine15_reason_slots_%s.csv" % stamp
@@ -2640,7 +2718,7 @@ async def on_cb(update, ctx):
         await tidy.ask(q, E, _ask(E["wait"]))
         return
     elif key == "md":
-        E["mode"], E["wait"] = ("white" if val == "white" else "loss"), False
+        E["mode"], E["wait"] = (val if val in ("white", "black") else "loss"), False
     elif key == "lb":
         E["wait"], E["wo_lb"] = False, int(val)
     elif key == "pc":
