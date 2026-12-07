@@ -1266,7 +1266,7 @@ D = {}                             # injected by register(): send, allowed, deny
 # wait: False | "tf" | "months" | "minsig" | "nloss" | "dates"
 # days: "y" (yesterday) | "t" (today) | "custom" (E["dates"] = list of ISO dates)
 E = dict(mkt="real", tfs=[1], months=4, mtg=[1], minn=2, minsig=3, pairs=[], page="main", wait=False, wait_at=0.0,
-         days="y", dates=[], show_list=True, all_msgs=False, csv=True, diag=False, running=False, stop=False)
+         days="y", dates=[], show_list=True, all_msgs=False, csv=True, diag=False, tfilter=False, running=False, stop=False)
 
 
 # ---------------------------------------------------------------- small helpers (copied from bot.py / otctest.py, so nothing is imported from them)
@@ -1928,6 +1928,7 @@ def e19_text():
         "🔢 ন্যূনতম সিগন্যাল: <b>%d</b>" % E["minsig"],
         "💬 মেসেজ: <b>%s</b>" % ("সব সিগন্যাল + রেজাল্ট (লাইভের মতো)" if E["all_msgs"] else "শুধু সারাংশ"),
         "📎 সাথে পাঠাবে: <b>%s</b>" % h(files + (" + কারণ রিপোর্ট" if E["diag"] else "")),
+        "🧭 ট্রেন্ড ফিল্টার: <b>%s</b>%s" % ("অন" if E["tfilter"] else "অফ", h(_tf_setting_txt()) if E["tfilter"] else ""),
         "💱 পেয়ার: <b>%s</b>" % h(ps),
         "%s",
         "🌍 <b>মার্কেট সেটিং</b>",
@@ -1974,6 +1975,8 @@ def e19_kb():
         [Btn(_tick(E["show_list"], "📋 তালিকা পাঠাও"), callback_data="e19:sl:0"), Btn(_tick(E["all_msgs"], "📨 সব মেসেজ"), callback_data="e19:am:0"),
          Btn(_tick(E["csv"], "📊 CSV"), callback_data="e19:csv:0")],
         [Btn(_tick(E["diag"], "🩺 কারণ রিপোর্ট"), callback_data="e19:dg:0")],
+        [Btn(_tick(E["tfilter"], "🧭 ট্রেন্ড ফিল্টার অন"), callback_data="e19:tfl:1"), Btn(_tick(not E["tfilter"], "🧭 ট্রেন্ড ফিল্টার অফ"), callback_data="e19:tfl:0")],
+        *([[Btn("⚙️ ট্রেন্ড ফিল্টারের সেটিং", callback_data="e19:tfl:set")]] if E["tfilter"] else []),
         [Btn("💱 পেয়ার (%d)" % len(E["pairs"]), callback_data="e19:pg:pairs")],
         [Btn("⏹ বন্ধ করো", callback_data="e19:stop:0") if E["running"] else Btn("▶️ চালাও", callback_data="e19:run:0")]])
 
@@ -2268,6 +2271,8 @@ async def _job(chat_id, st, dates):
                 except Exception:  # noqa
                     log.exception("engine19 reason report failed")
                     await send(chat_id, "⚠️ কারণ রিপোর্ট বানাতে সমস্যা হয়েছে (বাকি রিপোর্ট ঠিক আছে)।")
+            if st.get("tfilter") and not E["stop"]:
+                await _run_filter(chat_id, sigs, st_t, multi)
             if E["stop"]:
                 break
         any_otc = any(pairs.is_otc(s["pair"]) for sg, _s in runs for s in sg)
@@ -2293,6 +2298,61 @@ async def _job(chat_id, st, dates):
         await send(chat_id, "❌ ইঞ্জিন ১৯ হয়নি: %s" % e)
     finally:
         E["running"] = False
+
+
+# ---------------------------------------------------------------- 5a) 🧭 trend filter hand-over (trendfilter.py itself is NOT changed)
+def _tfm():
+    """The /trendfilter module, or None when trendfilter.py is not in the bot."""
+    try:
+        import trendfilter
+        return trendfilter if trendfilter.D else None
+    except Exception:  # noqa
+        return None
+
+
+def _tf_setting_txt():
+    m = _tfm()
+    if m is None:
+        return " (⚠️ trendfilter.py নেই)"
+    return " (ফিল্টার: %s • ট্রেন্ড ক্যান্ডেল: %s • সুইং %d • ভাঙলে: %s)" % (
+        m.FLT_LB[m.S["flt"]].split(" ", 1)[-1], m.TTF_LB[m.S["ttf"]], m.S["n"], m.BRK_LB[m.S["brk"]])
+
+
+def _tf_pd(sigs, st):
+    """Engine 19 signals of ONE time frame -> the SAME structure that trendfilter.parse_days() builds from a forwarded day list
+    (segs = [[date, [items]], ...]; item = dict(tf, pair, E = minute of day BDT, side BUY|PUT, key, icon)). Real and OTC pairs both work."""
+    segs, seen = [], set()
+    for s in sorted(sigs, key=lambda x: (x["date"], x["hour"], x["minute"], x["pair"])):
+        side = "BUY" if s["side"] == "G" else "PUT"
+        key = (st["tf"], s["pair"], s["hour"] * 60 + s["minute"], side)
+        if (s["date"], key) in seen:
+            continue
+        seen.add((s["date"], key))
+        if not segs or segs[-1][0] != s["date"]:
+            segs.append([s["date"], []])
+        icon = ("W", s["lvl"]) if s["res"] == 1 else ("L", None)         # engine's own result, shown by the filter only as a cross-check
+        segs[-1][1].append(dict(tf=st["tf"], pair=s["pair"], E=key[2], side=side, key=key, icon=icon))
+    return dict(segs=segs, skipped_pair=0, skipped_side=0)
+
+
+async def _run_filter(chat_id, sigs, st_t, multi):
+    """Trend filter ON: the signals of this time frame go into /trendfilter exactly like a pasted list; its own day lists + BEFORE/AFTER table follow."""
+    send = D["send"]
+    m = _tfm()
+    if m is None:
+        return await send(chat_id, "⚠️ ট্রেন্ড ফিল্টার চালু আছে কিন্তু trendfilter.py এই বটে নেই — ফিল্টার ছাড়াই রিপোর্ট দেওয়া হলো।")
+    if not sigs:
+        return await send(chat_id, "🧭 ট্রেন্ড ফিল্টার: %sফিল্টার করার মতো সিগন্যাল নেই।" % ("M%d — " % st_t["tf"] if multi else ""))
+    old_mtg = m.S["mtg"]
+    m.S["buf"] = [_tf_pd(sigs, st_t)]                               # only this run's signals are waiting (a half-forwarded list is dropped)
+    m.S["gen"] += 1
+    m.S["mtg"] = min(3, max(st_t.get("mtg") or [1]))                # same MTG level as this run (restored afterwards)
+    try:
+        await send(chat_id, "🧭 ট্রেন্ড ফিল্টার%s — ইঞ্জিন ১৯-এর %d টা সিগন্যাল ছাঁকা হচ্ছে • MTG: %s%s" % (
+            (" (M%d)" % st_t["tf"]) if multi else "", len(sigs), m.MTG_LB[m.S["mtg"]], _tf_setting_txt()))
+        await m._run_go(chat_id)                                    # trendfilter's own code: day lists, BEFORE/AFTER table, 🖼 loss-candle button
+    finally:
+        m.S["mtg"] = old_mtg
 
 
 # ---------------------------------------------------------------- 5b) hand the result over to /bugotcchecker (payout check)
@@ -2456,6 +2516,15 @@ async def on_cb(update, ctx):
         E["csv"] = not E["csv"]
     elif key == "dg":
         E["diag"] = not E["diag"]
+    elif key == "tfl" and val == "set":                         # opens /trendfilter's own settings panel (its buttons edit that panel)
+        m = _tfm()
+        if m is None:
+            await D["send"](q.message.chat_id, "⚠️ trendfilter.py এই বটে নেই।")
+        else:
+            await D["send"](q.message.chat_id, m.text_main(), reply_markup=m.kb_main(), parse_mode="HTML")
+        return
+    elif key == "tfl":
+        E["tfilter"] = (val == "1")
     elif key == "tp":
         E["pairs"] = [p for p in E["pairs"] if p != val] if val in E["pairs"] else E["pairs"] + [val]
     elif key == "pall":
