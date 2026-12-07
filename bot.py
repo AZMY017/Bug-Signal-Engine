@@ -52,6 +52,7 @@ engine14 = _opt("engine14")      # /engine14 (own file: fast independent copy of
 engine15 = _opt("engine15")      # /engine15 (own file: copy of engine14, minutes = every minute whose B2B equals N)
 engine16 = _opt("engine16")      # /engine16 (own file: chart logics as number rules, back-tested on the stored candles)
 engine17 = _opt("engine17")      # /engine17 (own file: auto signal radar = engine 10 with the back-to-back loss count N chosen automatically per slot)
+engine19 = _opt("engine19")      # /engine19 (own file: engine 15 + several time frames at once, e.g. 5,15,30)
 engine18 = _opt("engine18")      # /engine18 (own file: engine 15 with the WHITEOUT rule of the OTC bot instead of the FUTURE colour rule)
 bugotc = _opt("bugotc")          # /bugotcchecker (own file: forwarded day list -> payout % + result, Quantex style)
 mtgshift = _opt("mtgshift")      # /mtgshift (own file: forwarded day list, first candle skipped -> result from the next candle)
@@ -182,13 +183,13 @@ LEGEND = ("✅ = টেস্ট পিরিয়ডেও টিকেছে 
 
 
 def _head_cmds_all():
-    return ("/others — অন্যান্য কমান্ড বাটন আকারে (লাইভ, স্ট্যাটাস, ডেটা, চেক, ইঞ্জিন ৩, ৪, ৯, ১০, ১১, ১২, ১৩)\n/engine6 — ইঞ্জিন ৬ (ইঞ্জিন ৩-এর মতো, কিন্তু গ্রিন/রেড আলাদা চার্ট, একদিনের কম B2B লস আগে)\n/engine8 — ইঞ্জিন ৮ (ইঞ্জিন ৬-এর হিসাব, শুধু টেক্সট: গ্রিন/রেডের সর্বনিম্ন B2B লসের মিনিটগুলো)\n/engine14 — ইঞ্জিন ১৪ (ইঞ্জিন ১২-এর দ্রুত স্বাধীন কপি: একই ফলাফল, কম সময়ে)\n/engine15 — ইঞ্জিন ১৫ (ইঞ্জিন ১৪-এর স্বাধীন কপি, তবে মিনিট বাছাই: যে মিনিটের B2B লস ঠিক N সবগুলো)\n/engine16 — ইঞ্জিন ১৬ (চার্টের লজিক সংখ্যার নিয়মে: ক্লান্তি / ফেক-ব্রেক / বিশ্রাম — পুরনো ক্যান্ডেলে ট্রেড, উইন, লস, অ্যাকুরেসি)\n/engine17 — ইঞ্জিন ১৭ (ইঞ্জিন ১০-এর মতো লাইভ রাডার, কিন্তু পরপর কয় লসের পর সিগন্যাল সেটা প্রতিটা স্লটের জন্য অটো)\n/engine18 — ইঞ্জিন ১৮ (ইঞ্জিন ১৫-এর মতো ১০০% তালিকা + রিপ্লে, কিন্তু ফিউচারের বদলে Whiteout সিগন্যাল: রেফারেন্স ক্যান্ডেলের পরের ক্যান্ডেল একই রঙে গেলে উইন)\n/bugotcchecker — বাগ OTC চেকার (ইঞ্জিনের দিনের লিস্ট ফরওয়ার্ড করলে প্রতিটা সিগন্যালের পেআউট % ও রেজাল্ট, কম পেআউটে শুধু পার্সেন্ট)\n/mtgshift — MTG শিফট (লিস্ট ফরওয়ার্ড করলে প্রথম ক্যান্ডেল বাদ, পরের ক্যান্ডেল থেকে ঢুকলে নন-MTG/MTG1 রেজাল্ট)\n/trendfilter — ট্রেন্ড ফিল্টার (ইঞ্জিনের লিস্ট পেস্ট করলে ট্রেন্ডের পক্ষে/বিপক্ষে ছেঁকে বিফোর-আফটার উইন রেট)\n/db — ডাটাবেজ সাইজ + কত দিনের ডেটা জমা (রিয়েল ও OTC)\n/otctest — OTC তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/realtest — রিয়েল তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/stop — চলতে থাকা সব স্ক্যান/ইঞ্জিন থামিয়ে দেয়\n/id — আমার Telegram ID")
+    return ("/others — অন্যান্য কমান্ড বাটন আকারে (লাইভ, স্ট্যাটাস, ডেটা, চেক, ইঞ্জিন ৩, ৪, ৯, ১০, ১১, ১২, ১৩)\n/engine6 — ইঞ্জিন ৬ (ইঞ্জিন ৩-এর মতো, কিন্তু গ্রিন/রেড আলাদা চার্ট, একদিনের কম B2B লস আগে)\n/engine8 — ইঞ্জিন ৮ (ইঞ্জিন ৬-এর হিসাব, শুধু টেক্সট: গ্রিন/রেডের সর্বনিম্ন B2B লসের মিনিটগুলো)\n/engine14 — ইঞ্জিন ১৪ (ইঞ্জিন ১২-এর দ্রুত স্বাধীন কপি: একই ফলাফল, কম সময়ে)\n/engine15 — ইঞ্জিন ১৫ (ইঞ্জিন ১৪-এর স্বাধীন কপি, তবে মিনিট বাছাই: যে মিনিটের B2B লস ঠিক N সবগুলো)\n/engine16 — ইঞ্জিন ১৬ (চার্টের লজিক সংখ্যার নিয়মে: ক্লান্তি / ফেক-ব্রেক / বিশ্রাম — পুরনো ক্যান্ডেলে ট্রেড, উইন, লস, অ্যাকুরেসি)\n/engine17 — ইঞ্জিন ১৭ (ইঞ্জিন ১০-এর মতো লাইভ রাডার, কিন্তু পরপর কয় লসের পর সিগন্যাল সেটা প্রতিটা স্লটের জন্য অটো)\n/engine18 — ইঞ্জিন ১৮ (ইঞ্জিন ১৫-এর মতো ১০০% তালিকা + রিপ্লে, কিন্তু ফিউচারের বদলে Whiteout সিগন্যাল: রেফারেন্স ক্যান্ডেলের পরের ক্যান্ডেল একই রঙে গেলে উইন)\n/engine19 — ইঞ্জিন ১৯ (ইঞ্জিন ১৫-এর হুবহু কপি, তবে একসাথে একাধিক টাইম ফ্রেম: ✏️ চেপে 5,15,30 লিখলে তিনটার আলাদা রিপোর্ট)\n/bugotcchecker — বাগ OTC চেকার (ইঞ্জিনের দিনের লিস্ট ফরওয়ার্ড করলে প্রতিটা সিগন্যালের পেআউট % ও রেজাল্ট, কম পেআউটে শুধু পার্সেন্ট)\n/mtgshift — MTG শিফট (লিস্ট ফরওয়ার্ড করলে প্রথম ক্যান্ডেল বাদ, পরের ক্যান্ডেল থেকে ঢুকলে নন-MTG/MTG1 রেজাল্ট)\n/trendfilter — ট্রেন্ড ফিল্টার (ইঞ্জিনের লিস্ট পেস্ট করলে ট্রেন্ডের পক্ষে/বিপক্ষে ছেঁকে বিফোর-আফটার উইন রেট)\n/db — ডাটাবেজ সাইজ + কত দিনের ডেটা জমা (রিয়েল ও OTC)\n/otctest — OTC তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/realtest — রিয়েল তালিকা পেস্ট করে কোনো দিনের রিপ্লে টেস্ট\n/stop — চলতে থাকা সব স্ক্যান/ইঞ্জিন থামিয়ে দেয়\n/id — আমার Telegram ID")
 
 
 def head_cmds():
     """Command list for /start, without the lines of engines whose file is not there."""
     mods = {"engine3": engine3, "engine4": engine4, "engine6": engine6, "engine8": engine8, "engine9": engine9,
-            "engine10": radar, "engine11": radar11, "engine12": engine12, "engine13": engine13, "engine14": engine14, "engine15": engine15, "engine16": engine16, "engine17": engine17, "engine18": engine18, "bugotcchecker": bugotc, "mtgshift": mtgshift, "trendfilter": trendfilter, "otctest": otctest, "realtest": otctest}
+            "engine10": radar, "engine11": radar11, "engine12": engine12, "engine13": engine13, "engine14": engine14, "engine15": engine15, "engine16": engine16, "engine17": engine17, "engine18": engine18, "engine19": engine19, "bugotcchecker": bugotc, "mtgshift": mtgshift, "trendfilter": trendfilter, "otctest": otctest, "realtest": otctest}
     keep = []
     for line in _head_cmds_all().split("\n"):
         m = re.match(r"/(engine\d+|otctest|realtest|bugotcchecker|mtgshift|trendfilter)\b", line)
@@ -2495,7 +2496,7 @@ async def on_e4_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------- /stop  (stops every running scan / engine job)
 STOP_NAMES = {"scan_job": "/scan", "e2_job": "ইঞ্জিন ২", "e3_job": "ইঞ্জিন ৩", "e4_job": "ইঞ্জিন ৪", "e6_job": "ইঞ্জিন ৬", "e8_job": "ইঞ্জিন ৮",
               "e9_job": "ইঞ্জিন ৯", "e10_job": "ইঞ্জিন ১০", "e11_job": "ইঞ্জিন ১১", "engine12_job": "ইঞ্জিন ১২", "engine13_job": "ইঞ্জিন ১৩",
-              "engine14_job": "ইঞ্জিন ১৪", "engine15_job": "ইঞ্জিন ১৫", "engine16_job": "ইঞ্জিন ১৬", "engine17_job": "ইঞ্জিন ১৭", "engine18_job": "ইঞ্জিন ১৮", "auto_scan_task": "অটো স্ক্যান (নিজে থেকে চলা)",
+              "engine14_job": "ইঞ্জিন ১৪", "engine15_job": "ইঞ্জিন ১৫", "engine16_job": "ইঞ্জিন ১৬", "engine17_job": "ইঞ্জিন ১৭", "engine18_job": "ইঞ্জিন ১৮", "engine19_job": "ইঞ্জিন ১৯", "auto_scan_task": "অটো স্ক্যান (নিজে থেকে চলা)",
               "radar_refresh_task": "ইঞ্জিন ১০ রেডার তালিকার অটো রিফ্রেশ", "radar11_refresh_task": "ইঞ্জিন ১১ রেডার তালিকার অটো রিফ্রেশ", "radar17_refresh_task": "ইঞ্জিন ১৭ রেডার তালিকার অটো রিফ্রেশ"}
 
 
@@ -2527,7 +2528,7 @@ async def cmd_stop(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return await deny(update)
     msg = update.effective_message
     stopped = _stop_all(ctx.application.bot_data, SCAN_LOCK, asyncio.current_task())
-    for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine18, bugotc, mtgshift, trendfilter):      # also forget any pending ✏️ prompt
+    for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine18, engine19, bugotc, mtgshift, trendfilter):      # also forget any pending ✏️ prompt
         cw = getattr(m, "_clear_wait", None) if m is not None else None
         if cw:
             try:
@@ -2586,7 +2587,7 @@ async def on_others_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     fn = {n: f for n, _lb, f in _others_items()}.get(q.data.split(":", 1)[1])
     if fn is None:
         return
-    for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine18, bugotc, mtgshift, trendfilter):      # same as typing a command: forget a pending ✏️ prompt
+    for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine18, engine19, bugotc, mtgshift, trendfilter):      # same as typing a command: forget a pending ✏️ prompt
         cw = getattr(m, "_clear_wait", None) if m is not None else None
         if cw:
             await cw(update, ctx)
@@ -2642,6 +2643,8 @@ async def post_init(app):
         cmds.append(engine17.COMMAND)
     if engine18 is not None:
         cmds.append(engine18.COMMAND)
+    if engine19 is not None:
+        cmds.append(engine19.COMMAND)
     if bugotc is not None:
         cmds.append(bugotc.COMMAND)
     if mtgshift is not None:
@@ -2784,7 +2787,7 @@ def main():
         engine17.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)      # /engine17 (own command, own handlers)
 
         async def _forget_prompts_for17(update, ctx):      # using /engine17 forgets a pending ✏️ prompt of the other engines
-            for m in (engine12, engine13, engine14, engine15, engine16, engine18, bugotc, mtgshift):
+            for m in (engine12, engine13, engine14, engine15, engine16, engine18, engine19, bugotc, mtgshift):
                 cw = getattr(m, "_clear_wait", None) if m is not None else None
                 if cw:
                     await cw(update, ctx)
@@ -2795,13 +2798,24 @@ def main():
         engine18.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)      # /engine18 (own command, own handlers)
 
         async def _forget_prompts_for18(update, ctx):      # using /engine18 forgets a pending ✏️ prompt of the other engines
-            for m in (engine12, engine13, engine14, engine15, engine16, engine17, bugotc, mtgshift):
+            for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine19, bugotc, mtgshift):
                 cw = getattr(m, "_clear_wait", None) if m is not None else None
                 if cw:
                     await cw(update, ctx)
 
         app.add_handler(CommandHandler("engine18", _forget_prompts_for18), group=-22)
         app.add_handler(CallbackQueryHandler(_forget_prompts_for18, pattern=r"^e18:"), group=-22)
+    if engine19 is not None:
+        engine19.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)      # /engine19 (own command, own handlers)
+
+        async def _forget_prompts_for19(update, ctx):      # using /engine19 forgets a pending ✏️ prompt of the other engines
+            for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine18, bugotc, mtgshift, trendfilter):
+                cw = getattr(m, "_clear_wait", None) if m is not None else None
+                if cw:
+                    await cw(update, ctx)
+
+        app.add_handler(CommandHandler("engine19", _forget_prompts_for19), group=-27)
+        app.add_handler(CallbackQueryHandler(_forget_prompts_for19, pattern=r"^e19:"), group=-27)
     if bugotc is not None:
         bugotc.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)        # /bugotcchecker (own command, own handlers)
     if mtgshift is not None:
@@ -2810,7 +2824,7 @@ def main():
         trendfilter.register(app, send, allowed, deny, SCAN_LOCK, lambda: APP.bot)   # /trendfilter (own command, own handlers)
 
         async def _forget_prompts_fortf(update, ctx):      # using /trendfilter forgets a pending ✏️ prompt / armed list of the other engines
-            for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine18, bugotc, mtgshift):
+            for m in (engine12, engine13, engine14, engine15, engine16, engine17, engine18, engine19, bugotc, mtgshift):
                 cw = getattr(m, "_clear_wait", None) if m is not None else None
                 if cw:
                     await cw(update, ctx)
