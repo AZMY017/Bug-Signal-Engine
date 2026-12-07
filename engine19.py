@@ -1266,7 +1266,7 @@ D = {}                             # injected by register(): send, allowed, deny
 # wait: False | "tf" | "months" | "minsig" | "nloss" | "dates"
 # days: "y" (yesterday) | "t" (today) | "custom" (E["dates"] = list of ISO dates)
 E = dict(mkt="real", tfs=[1], months=4, mtg=[1], minn=2, minsig=3, pairs=[], page="main", wait=False, wait_at=0.0,
-         days="y", dates=[], show_list=True, all_msgs=False, csv=True, diag=False, tfilter=False, merge=False, running=False, stop=False)
+         days="y", dates=[], view="all", show_list=True, all_msgs=False, csv=True, diag=False, tfilter=False, merge=False, running=False, stop=False)
 
 
 # ---------------------------------------------------------------- small helpers (copied from bot.py / otctest.py, so nothing is imported from them)
@@ -1927,6 +1927,7 @@ def e19_text():
         "🔁 MTG: <b>%s</b>" % h(mtg),
         "📉 ব্যাক-টু-ব্যাক লস: <b>অটো</b> (সর্বনিম্ন <b>%d</b> লস থেকে; প্রতিটা স্লট নিজের লস সংখ্যায়)" % E["minn"],
         "🔢 ন্যূনতম সিগন্যাল: <b>%d</b>" % E["minsig"],
+        "👁 কী কী আসবে: <b>%s</b>" % ("শুধু ফিল্টার লিস্ট (ট্রেন্ড ফিল্টার অটো অন)" if E["view"] == "filter" else "অল ডিটেলস (সব মেসেজ)"),
         "💬 মেসেজ: <b>%s</b>" % ("সব সিগন্যাল + রেজাল্ট (লাইভের মতো)" if E["all_msgs"] else "শুধু সারাংশ"),
         "📎 সাথে পাঠাবে: <b>%s</b>" % h(files + (" + কারণ রিপোর্ট" if E["diag"] else "")),
         "🧩 একাধিক টাইম ফ্রেমের রিপোর্ট: <b>%s</b>" % ("একসাথে — একদিনের একটা লিস্টে সব টাইম ফ্রেম" if E["merge"] else "আলাদা আলাদা — টাইম ফ্রেম ধরে একটা একটা"),
@@ -1974,6 +1975,7 @@ def e19_kb():
         + [Btn(_tick(E["minn"] not in MINN_PRESETS, "✏️ লস ≥%d" % E["minn"] if E["minn"] not in MINN_PRESETS else "✏️"), callback_data="e19:n:custom")],
         [Btn(_tick(E["minsig"] == v, "সি. ≥%d" % v), callback_data="e19:ms:%d" % v) for v in MINSIG_PRESETS]
         + [Btn(_tick(E["minsig"] not in MINSIG_PRESETS, "✏️ সি. ≥%d" % E["minsig"] if E["minsig"] not in MINSIG_PRESETS else "✏️"), callback_data="e19:ms:custom")],
+        [Btn(_tick(E["view"] == "filter", "🎯 শুধু ফিল্টার লিস্ট"), callback_data="e19:vw:filter"), Btn(_tick(E["view"] == "all", "📚 অল ডিটেলস"), callback_data="e19:vw:all")],
         [Btn(_tick(E["show_list"], "📋 তালিকা পাঠাও"), callback_data="e19:sl:0"), Btn(_tick(E["all_msgs"], "📨 সব মেসেজ"), callback_data="e19:am:0"),
          Btn(_tick(E["csv"], "📊 CSV"), callback_data="e19:csv:0")],
         [Btn(_tick(E["diag"], "🩺 কারণ রিপোর্ট"), callback_data="e19:dg:0")],
@@ -2188,6 +2190,7 @@ async def _job(chat_id, st, dates):
     loads = {}
     tfs = sorted(st["tfs"])
     multi = len(tfs) > 1
+    fo = bool(st.get("fo"))                                         # 🎯 filter-list-only mode
     sts = {tf: dict(st, tf=tf) for tf in tfs}                       # each time frame runs with the plain Engine 15 settings (tf = one number)
     try:
         prog = await send(chat_id, "⏳ ইঞ্জিন ১৯: %s — টাইম ফ্রেম %s মিনিট — তালিকা বানাচ্ছি ও রিপ্লে করছি…" % (dates_label(dates), ", ".join(str(t) for t in tfs)), reply_markup=kb_stop)
@@ -2230,11 +2233,11 @@ async def _job(chat_id, st, dates):
                         partial=[(r["pair"], d, h) for r in results for d, h in r["partial"]],
                         missing=sum(r["missing"] for r in results))
             slots = {d: sum(len(r["lists"][d]["rules"]) for r in results if r["lists"].get(d)) for d in dates}
-            if st["show_list"]:
+            if st["show_list"] and not fo:
                 for d in dates:
                     for t in list_texts(d, results, st_t):
                         await send(chat_id, t[:4000])
-            if st["all_msgs"] and sigs:
+            if st["all_msgs"] and sigs and not fo:
                 tally, last_day = {}, None
                 for s in sigs:
                     if E["stop"]:
@@ -2254,18 +2257,18 @@ async def _job(chat_id, st, dates):
             has_otc = any(pairs.is_otc(s["pair"]) for s in sigs)
             runs.append((sigs, st_t))
             totals.append((tf, stats(sigs)))
-            for i_, t in enumerate(texts):
+            for i_, t in enumerate([] if fo else texts):
                 kb_chk = CHECK_KB if (has_otc and not multi and i_ == len(texts) - 1) else None     # one time frame: button on the last message like Engine 15
                 await send(chat_id, t, parse_mode="HTML", **({"reply_markup": kb_chk} if kb_chk else {}))
             stamp = dt.datetime.now(BDT).strftime("%Y%m%d_%H%M")
-            if sigs and st["csv"]:
+            if sigs and st["csv"] and not fo:
                 bio = io.BytesIO(make_csv(sigs))
                 bio.name = "engine19_M%d_%s.csv" % (tf, stamp)
                 try:
                     await D["bot"]().send_document(chat_id, bio, caption=("M%d — " % tf if multi else "") + "প্রতিটা সিগন্যালের তারিখ, সময় ও রেজাল্ট")
                 except Exception:  # noqa
                     log.exception("engine19 csv failed")
-            if st.get("diag"):                                      # 🩺 reason report (ticked on the button panel)
+            if st.get("diag") and not fo:                           # 🩺 reason report (ticked on the button panel)
                 try:
                     dtxt, dcsv = await asyncio.to_thread(make_diag, results, st_t, dates, info, slots, sigs)
                     b1, b2 = io.BytesIO(dtxt), io.BytesIO(dcsv)
@@ -2276,15 +2279,15 @@ async def _job(chat_id, st, dates):
                     log.exception("engine19 reason report failed")
                     await send(chat_id, "⚠️ কারণ রিপোর্ট বানাতে সমস্যা হয়েছে (বাকি রিপোর্ট ঠিক আছে)।")
             if st.get("tfilter") and not E["stop"]:
-                await _run_filter(chat_id, sigs, st_t, multi)
+                await _run_filter(chat_id, sigs, st_t, multi, quiet=fo)
             if E["stop"]:
                 break
         if merged:
-            await _merged(chat_id, st, sts, tfs, res_tf, dates, runs, totals)
+            await _merged(chat_id, st, sts, tfs, res_tf, dates, runs, totals, fo=fo)
         any_otc = any(pairs.is_otc(s["pair"]) for sg, _s in runs for s in sg)
         if any_otc:
             LAST[chat_id] = dict(runs=runs)                         # kept (memory only) for the "OTC বাগ চেকার" button
-        if multi and not E["stop"]:                                 # comparison of the time frames + the checker button
+        if multi and not E["stop"] and not fo:                      # comparison of the time frames + the checker button
             L = ["📊 ইঞ্জিন ১৯ — টাইম ফ্রেম অনুযায়ী তুলনা • %s" % dates_label(dates),
                  "%s • %s • অটো লস (কমপক্ষে %d থেকে) • কমপক্ষে %d সিগন্যাল" % (months_label(st["months"]), _mtg_join(st), st["minn"], st["minsig"]), ""]
             tn = tw = 0
@@ -2342,7 +2345,7 @@ def _tf_pd(sigs, st):
     return dict(segs=segs, skipped_pair=0, skipped_side=0)
 
 
-async def _run_filter(chat_id, sigs, st_t, multi, label=None):
+async def _run_filter(chat_id, sigs, st_t, multi, label=None, quiet=False):
     """Trend filter ON: the signals of this time frame go into /trendfilter exactly like a pasted list; its own day lists + BEFORE/AFTER table follow."""
     send = D["send"]
     m = _tfm()
@@ -2356,8 +2359,9 @@ async def _run_filter(chat_id, sigs, st_t, multi, label=None):
     m.S["last"] = None                                              # so the caller can tell whether THIS run produced a result
     m.S["mtg"] = min(3, max(st_t.get("mtg") or [1]))                # same MTG level as this run (restored afterwards)
     try:
-        await send(chat_id, "🧭 ট্রেন্ড ফিল্টার%s — ইঞ্জিন ১৯-এর %d টা সিগন্যাল ছাঁকা হচ্ছে • MTG: %s%s" % (
-            (" (%s)" % (label or "M%d" % st_t["tf"])) if multi else "", len(sigs), m.MTG_LB[m.S["mtg"]], _tf_setting_txt()))
+        if not quiet:
+            await send(chat_id, "🧭 ট্রেন্ড ফিল্টার%s — ইঞ্জিন ১৯-এর %d টা সিগন্যাল ছাঁকা হচ্ছে • MTG: %s%s" % (
+                (" (%s)" % (label or "M%d" % st_t["tf"])) if multi else "", len(sigs), m.MTG_LB[m.S["mtg"]], _tf_setting_txt()))
         await m._run_go(chat_id)                                    # trendfilter's own code: day lists, BEFORE/AFTER table, 🖼 loss-candle button
     finally:
         m.S["mtg"] = old_mtg
@@ -2449,7 +2453,7 @@ def _detail_msgs(last, dates, tfs):
     return msgs
 
 
-async def _merged(chat_id, st, sts, tfs, res_tf, dates, runs, totals):
+async def _merged(chat_id, st, sts, tfs, res_tf, dates, runs, totals, fo=False):
     """ONE list per day with the signals of ALL chosen time frames (M5 / M15 / M30 rows together, sorted by time), ONE report, ONE trend-filter run,
     then the detailed tables. Every time frame is still computed by the unchanged Engine 15 code (res_tf)."""
     send = D["send"]
@@ -2472,14 +2476,14 @@ async def _merged(chat_id, st, sts, tfs, res_tf, dates, runs, totals):
         info["missing"] += sum(r["missing"] for r in results)
         for d in dates:
             slots[d] += sum(len(r["lists"][d]["rules"]) for r in results if r["lists"].get(d))
-        if st["show_list"]:
+        if st["show_list"] and not fo:
             await send(chat_id, "⏱ M%d-এর রাডার তালিকা" % tf)
             for d in dates:
                 for t in list_texts(d, results, st_t):
                     await send(chat_id, t[:4000])
     allsig.sort(key=lambda x: (x["ts"], x["tf"], x["pair"], x["side"]))
     st_m = dict(st, tf="+".join(str(t) for t in tfs))
-    if st["all_msgs"] and allsig:
+    if st["all_msgs"] and allsig and not fo:
         tally, last_day = {}, None
         for s in allsig:
             if E["stop"]:
@@ -2495,16 +2499,16 @@ async def _merged(chat_id, st, sts, tfs, res_tf, dates, runs, totals):
             t[0 if s["res"] == 1 else 1] += 1
             await send(chat_id, fmt_result(s, t))
             await asyncio.sleep(1.1)
-    for i_, t in enumerate(summary_texts(allsig, info, st_m, dates, slots)):
+    for i_, t in enumerate([] if fo else summary_texts(allsig, info, st_m, dates, slots)):
         await send(chat_id, t, parse_mode="HTML")
-    if allsig and st["csv"]:
+    if allsig and st["csv"] and not fo:
         bio = io.BytesIO(make_csv(allsig))
         bio.name = "engine19_all_tf_%s.csv" % stamp
         try:
             await D["bot"]().send_document(chat_id, bio, caption="সব টাইম ফ্রেম একসাথে — প্রতিটা সিগন্যালের তারিখ, সময়, টাইম ফ্রেম ও রেজাল্ট")
         except Exception:  # noqa
             log.exception("engine19 csv failed")
-    if st.get("diag"):                                              # 🩺 reason report: one pair of files per time frame
+    if st.get("diag") and not fo:                                   # 🩺 reason report: one pair of files per time frame
         for tf in tfs:
             try:
                 results = res_tf[tf]
@@ -2521,10 +2525,10 @@ async def _merged(chat_id, st, sts, tfs, res_tf, dates, runs, totals):
             except Exception:  # noqa
                 log.exception("engine19 reason report failed")
     if st.get("tfilter") and not E["stop"]:
-        await _run_filter(chat_id, allsig, st_m, True, label="সব টাইম ফ্রেম")
+        await _run_filter(chat_id, allsig, st_m, True, label="সব টাইম ফ্রেম", quiet=fo)
         m = _tfm()
         last = m.S.get("last") if m is not None else None
-        if last and allsig:
+        if last and allsig and not fo:
             try:
                 for t in _detail_msgs(last, dates, tfs):
                     await send(chat_id, t, parse_mode="HTML")
@@ -2648,6 +2652,11 @@ async def on_cb(update, ctx):
         await q.answer("শুরু হচ্ছে…")
         st = dict(E)
         st["mtg"], st["pairs"], st["tfs"] = sorted(E["mtg"]), list(E["pairs"]), sorted(E["tfs"])
+        st["fo"] = (E["view"] == "filter")                      # 🎯 only the trend-filter day lists, nothing else
+        if st["fo"]:
+            if _tfm() is None:
+                return await D["send"](q.message.chat_id, "⚠️ 'শুধু ফিল্টার লিস্ট' চালাতে trendfilter.py লাগে, এই বটে নেই। 📚 অল ডিটেলস বাছো।")
+            st["tfilter"] = True                                # the list IS the filter result, so the filter runs automatically
         E["wait"] = False
         ctx.application.bot_data["engine19_job"] = asyncio.create_task(_job(q.message.chat_id, st, dates))
         return
@@ -2686,6 +2695,8 @@ async def on_cb(update, ctx):
     elif key == "mtg":
         v = int(val)
         E["mtg"] = [x for x in E["mtg"] if x != v] if v in E["mtg"] else sorted(E["mtg"] + [v])
+    elif key == "vw":
+        E["view"] = "filter" if val == "filter" else "all"
     elif key == "sl":
         E["show_list"] = not E["show_list"]
     elif key == "am":
